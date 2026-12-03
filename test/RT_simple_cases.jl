@@ -1,5 +1,6 @@
-@testitem "Midpoint segment quadrature" begin
+@testitem "Segment quadrature: midpoint and cell_offset" begin
 	import Synchray as S
+	using RectiGrids
 
 	@testset "Constant slab, $T, nz=$nz" for T in (Float32, Float64), nz in (1, 2, 8, 32)
 		u0 = S.FourVelocity(SVector{3,T}(0, 0, 0))
@@ -10,7 +11,7 @@
 
 		@test (@inferred S.render(ray, thin)) ≈ one(T) rtol=rtol
 		@test (@inferred S.render(ray, slab, S.OpticalDepth())) ≈ one(T) rtol=rtol
-		# All these optical-depth steps exceed the linear-branch threshold.
+		# All these optical-depth steps exceed the thin-step threshold.
 		@test (@inferred S.render(ray, slab)) ≈ -expm1(-one(T)) rtol=rtol
 		intensity, optical_depth = @inferred S.render(ray, slab, (S.Intensity(), S.OpticalDepth()))
 		@test intensity ≈ -expm1(-one(T)) rtol=rtol
@@ -39,7 +40,7 @@
 	end
 	S.z_interval(obj::QuadraticSlab, ray::S.Ray) = S.z_interval(obj.slab, ray)
 	S.four_velocity(obj::QuadraticSlab, x4) = S.four_velocity(obj.slab, x4)
-	S.emissivity_absorption(::QuadraticSlab, x4, k′) = (x4.z^2, zero(x4.z))
+	S.coefficients(::S.Unpolarized, ::QuadraticSlab, x4, k′) = S.UnpolarizedCoefficients(S.frequency(k′) * x4.z^2, zero(x4.z))
 
 	u0 = S.FourVelocity(SVector(0.0, 0.0, 0.0))
 	quadratic = QuadraticSlab(S.UniformSlab(0.0..1.0, u0, 1.0, 0.0))
@@ -52,6 +53,50 @@
 	@test errors[2] / errors[3] ≈ 4
 	@test S.render(make_ray(1), quadratic) ≈ 1/4
 	@test_throws AssertionError S.render(make_ray(0), quadratic)
+
+	# the unchecked construction (GPU-compilable) is the constructor's range exactly; the default offset 0 is the midpoint grid, bit for bit
+	@testset "_segment_samples at offset 0 ≡ midpoint StepRangeLen, $T" for T in (Float32, Float64)
+		for (seg, nz) in ((T(-1)..T(2), 3), (T(0.25)..T(0.5), 1), (T(0)..T(1), 1000), (T(1)..T(0), 4))
+			ss = @inferred S._segment_samples(seg, nz, 0)
+			ref = StepRangeLen(leftendpoint(seg) + width(seg) / nz / 2, width(seg) / nz, isempty(seg) ? 0 : nz)
+			@test typeof(ss) == typeof(ref)
+			@test isequal(ss, ref) && collect(ss) == collect(ref)
+		end
+		@test S._segment_samples(T(-1)..T(2), 3, 0) == T[-0.5, 0.5, 1.5]
+		@test isempty(S._segment_samples(T(1)..T(0), 4, 0))
+	end
+
+	@testset "_segment_samples at a cell_offset, $T" for T in (Float32, Float64)
+		# cells [-1, 0], [0, 1], [1, 2]; a positive offset is toward the observer (larger s)
+		@testset "$o" for (o, expected) in ((-0.5, [-1, 0, 1]), (-0.25, [-0.75, 0.25, 1.25]), (0.25, [-0.25, 0.75, 1.75]))
+			ss = @inferred S._segment_samples(T(-1)..T(2), 3, T(o))
+			@test eltype(ss) === T
+			@test ss == expected
+		end
+	end
+
+	# ∫₀¹ z² over 4 cells, sampled at (1, 5, 9, 13)/16 for offset −1/4 and at (3, 7, 11, 15)/16 for +1/4:
+	# together the 8-cell midpoint grid
+	ray4 = make_ray(4)
+	render_at(o, obj=quadratic) = S.render((@set ray4.cell_offset = o), obj)
+	@test render_at(-0.25) ≈ 0.26953125
+	@test render_at(0.25) ≈ 0.39453125
+	@test (render_at(-0.25) + render_at(0.25)) / 2 ≈ S.render(make_ray(8), quadratic)
+	@test render_at(0.25, S.CombinedMedium([quadratic])) ≈ 0.39453125
+
+	@testset "cameras pass cell_offset to their rays: $Cam" for Cam in (S.CameraOrtho, S.CameraPerspective)
+		cam = Cam(; xys=grid(SVector, x=[0.0, 0.5], y=[0.0]), nz=4, ν=1.0, t=0.0)
+		@test S.camera_ray(cam, SVector(0.5, 0.0)).cell_offset === 0
+		@test S.camera_ray((@set cam.cell_offset = 0.25), SVector(0.5, 0.0)).cell_offset === 0.25
+		# the sample stays inside its cell: [-1/2, 1/2)
+		@test (@set cam.cell_offset = -0.5).cell_offset === -0.5
+		@testset "outside the cell: $o" for o in (-0.6, 0.5, NaN)
+			@test_throws AssertionError Cam(; xys=grid(SVector, x=[0.0], y=[0.0]), nz=4, ν=1.0, t=0.0, cell_offset=o)
+			@test_throws AssertionError @set cam.cell_offset = o
+		end
+	end
+	cam = S.CameraOrtho(; xys=grid(SVector, x=[0.0, 0.5], y=[0.0]), nz=4, ν=1.0, t=0.0, cell_offset=0.25)
+	@test S.render(cam, quadratic) ≈ fill(0.39453125, 2, 1)
 
 	@testset "Missed and tangent rays" begin
 		sphere = S.UniformSphere(; center=S.FourPosition(0.0, 0.0, 0.0, 0.0), radius=1.0, u0, jν=1.0, αν=1.0)
@@ -135,6 +180,19 @@ end
 		# For frequency-independent comoving (j0, a0), the observed I_ν is ν-independent ⇒ α = 0.
 		@test α_num ≈ 0 atol=2e-6
 	end
+
+	# Thin steps (Δτ per cell below 0.01) are second-order: relative error Δτ²/6 per step, not Δτ/2.
+	@testset "thin steps, $T, Δτ per cell = $Δτ, nz = $nz" for T in (Float32, Float64), Δτ in (1e-6, 1e-4, 1e-3, 0.0099), nz in (1, 7, 64, 1000)
+		α = T(Δτ * nz / L)
+		ray = S.RayZ(; x0 = S.FourPosition(zero(T), zero(T), zero(T), zero(T)), k = one(T), nz)
+		slab = S.UniformSlab(zero(T)..T(L), S.FourVelocity(SVector{3,T}(0, 0, 0)), T(j0), α)
+		I_exact = -j0 * expm1(-big(α) * L) / α
+		rtol = Δτ^2 / 5 + (nz + 4) * eps(T)
+		@test (@inferred S.render(ray, slab)) ≈ I_exact rtol=rtol
+		@test S.render(ray, slab, (S.Intensity(), S.OpticalDepth()))[1] ≈ I_exact rtol=rtol
+		@test S.render(ray, slab, (S.Intensity(), S.SpectralIndex()))[1] ≈ I_exact rtol=rtol
+		@test sum(S.ray_contribution_profile(slab, ray).dIν_to_obs) ≈ I_exact rtol=rtol
+	end
 end
 
 
@@ -184,7 +242,7 @@ end
 
 			# Total (image-plane) flux from a 2D grid: ∫ I(x,y) dx dy
 			xs = range(-R..R, 151)
-			cam = S.CameraZ(; xys=grid(SVector, xs, xs), ray.nz, ν=2, t=0)
+			cam = S.CameraOrtho(; xys=grid(SVector, xs, xs), ray.nz, ν=2, t=0)
 			img = S.render(cam, sphere)
 			dx = step(xs)
 			F_num = sum(img) * dx^2
@@ -223,7 +281,7 @@ end
 	)
 
 	@testset for t0 in t0s
-		cam = S.CameraZ(; xys=SVector{2}[
+		cam = S.CameraOrtho(; xys=SVector{2, Float64}[
 			(0, 0), (0.3R, 0.4R), (-0.8R, 0), (0.55R, -0.2R),
 			(1.2R, 0), (0, 1.3R),
 		], nz=2048, ν=2, t=t0)
@@ -280,7 +338,7 @@ end
 	t0s = (-0.5, 0.25)
 
 	# Sample a few y offsets including near-edge / missed cases.
-	xys = SVector{2}[
+	xys = SVector{2, Float64}[
 		(0, 0.0),
 		(0, 0.3),
 		(0, 0.7),
@@ -290,7 +348,7 @@ end
 	]
 
 	@testset for t0 in t0s
-		cam = S.CameraZ(; xys, nz=4096, ν=2, t=t0)
+		cam = S.CameraOrtho(; xys, nz=4096, ν=2, t=t0)
 
 		@testset for β in βs
 			ell = S.MovingUniformEllipsoid(
@@ -380,21 +438,16 @@ end
 	@testset "Total flux matches across camera angles" begin
 		sphere = S.UniformSphere(; center, radius=R, u0, jν=j0, αν=1.2)
 		xs = range(-R..R, 51)
-		cam_dirs = [
-			SVector(0.0, 0.0, 1.0),
-			SVector(1.0, 0.0, 0.0),
-			normalize(SVector(1.0, 1.0, 1.0)),
-		]
+		cam_rotations = [RotY(π/2), RotZ(2.0) * RotY(0.9) * RotZ(-0.4)]
 
 		F_ref = let
-			cam = S.CameraZ(; xys=grid(SVector, xs, xs), nz, ν, t=0.0)
+			cam = S.CameraOrtho(; xys=grid(SVector, xs, xs), nz, ν, t=0.0)
 			sum(S.render(cam, sphere)) * step(xs)^2
 		end
 
-		@testset for n̂ in cam_dirs[2:end]
-			up = abs(dot(SVector(0.0, 1.0, 0.0), n̂)) < 0.9 ? SVector(0.0, 1.0, 0.0) : SVector(1.0, 0.0, 0.0)
+		@testset for R in cam_rotations
 			cam = S.CameraOrtho(;
-				photon_direction=n̂, up,
+				rotation_local_to_lab=R,
 				xys=grid(SVector, xs, xs),
 				nz, ν, t=0.0,
 			)
@@ -506,9 +559,8 @@ end
 	@testset for light in (S.SlowLight(), S.FastLight())
 		t_persp = light isa S.SlowLight ? t_ortho + D : t_ortho
 
-		cam_ortho = S.CameraZ(; xys=xys_ortho, nz, ν, t=t_ortho, light)
+		cam_ortho = S.CameraOrtho(; xys=xys_ortho, nz, ν, t=t_ortho, light)
 		cam_persp = S.CameraPerspective(;
-			photon_direction=SVector(0.0, 0.0, 1.0),
 			origin=SVector(0.0, 0.0, D),
 			xys=xys_persp, nz, ν, t=t_persp, light,
 		)
@@ -531,7 +583,7 @@ end
 	import Synchray as S
 	using RectiGrids
 
-	# Camera at origin, photon_direction = +z.
+	# Camera at origin, photon direction +z.
 	# Scene (negative s) is at z < 0; behind-camera (positive s) is at z > 0.
 	nz = 256
 	ν = 1.0
@@ -554,7 +606,6 @@ end
 
 	@testset for light in (S.SlowLight(), S.FastLight())
 		cam = S.CameraPerspective(;
-			photon_direction=SVector(0.0, 0.0, 1.0),
 			origin=SVector(0.0, 0.0, 0.0),
 			xys=grid(SVector, x=range(-0.3..0.3, 8), y=range(-0.3..0.3, 8)),
 			nz, ν, t=0.0, light,
@@ -574,12 +625,12 @@ end
 		# Straddling sphere (center z=-1, radius 5): seg -6..4 clipped to -6..0, path L=6
 		@test S.render(ray, sphere_straddling) ≈ jν * 6.0 rtol=1e-2
 		# Without clipping, full path L=10:
-		ray_unclipped = S.Ray(ray.x0, ray.k, ray.e1, ray.e2, ray.nz, ray.light, nothing)
+		ray_unclipped = @set ray.s_max = nothing
 		@test S.render(ray_unclipped, sphere_straddling) ≈ jν * 10.0 rtol=1e-2
 	end
 
 	# Ortho camera: no clipping, sees both spheres with full diameter path L=4
-	cam_ortho = S.CameraZ(; xys=grid(SVector, x=range(-3.0..3.0, 8), y=range(-3.0..3.0, 8)), nz, ν, t=0.0)
+	cam_ortho = S.CameraOrtho(; xys=grid(SVector, x=range(-3.0..3.0, 8), y=range(-3.0..3.0, 8)), nz, ν, t=0.0)
 	ray_ortho = S.camera_ray(cam_ortho, SVector(0.0, 0.0))
 	@test isnothing(ray_ortho.s_max)
 	@test S.render(ray_ortho, sphere_front) ≈ jν * 4.0 rtol=1e-2
@@ -603,4 +654,47 @@ end
 	# redshifted photon (ν′ = 1) normalized at ν_ref = 2: 𝓙̂ = j·ν_ref·(ν_ref/ν′)² = 5.6, 𝓐 = α·ν′ = 1.3
 	st_z = S.RayState(S.FourFrequency(1.0, 0.0, 0.0, 1.0), ray.e1, ray.e2, 2.0)
 	@test (@inferred S._integrate_ray_step(acc, ball, x4, st_z, 0.05)).value ≈ 0.27109400391272365
+end
+
+@testitem "medium_at: evaluated once per step" begin
+	import Synchray as S
+
+	# overrides medium_at with its own point type (velocity computed once); counts evaluations
+	struct CountedSlab{T} <: S.AbstractMedium
+		slab::T
+		n::Base.RefValue{Int}
+	end
+	struct CountedSlabAt{U,T,X}
+		u::U
+		slab::T
+		x4::X
+	end
+	S.z_interval(obj::CountedSlab, ray::S.Ray) = S.z_interval(obj.slab, ray)
+	S.medium_at(obj::CountedSlab, x4) = (obj.n[] += 1; CountedSlabAt(S.four_velocity(obj.slab, x4), obj.slab, x4))
+	S.four_velocity(p::CountedSlabAt) = p.u
+	S.coefficients(K, p::CountedSlabAt, k′) = S.coefficients(K, p.slab, p.x4, k′)
+
+	slab = S.UniformSynchrotronSlab(; z=0.0..2.0, u0=S.FourVelocity(SVector(0.1, 0.0, 0.3)),
+		B0=SVector(0.9, 0.2, 0.0), electrons=S.Profiles.Constant(1.3) => S.ScalingLawElectrons(; p=2.5, Cj=0.7, Ca=0.3))
+	counted = CountedSlab(slab, Ref(0))
+	ray = S.RayZ(; x0=S.FourPosition(0.0, 0.0, 0.0, 0.0), k=2.0, nz=16)
+	st = S.RayState(ray)
+	x4 = S.FourPosition(0.0, 0.0, 0.0, 1.0)
+	Δλ = 0.05
+	counts(f) = (counted.n[] = 0; f(); counted.n[])
+
+	@test (@inferred S.medium_at(counted, x4)) isa CountedSlabAt
+	@test (@inferred S.medium_at(slab, x4)) === S.MediumAt(slab, x4)
+	@testset for what in (S.Intensity(), S.StokesLinear(), S.OpticalDepth(), S.SpectralIndex(), (S.Intensity(), S.SpectralIndex()), (S.Intensity(), S.OpticalDepth()))
+		acc = S._init_acc(typeof(what), 2.0)
+		@test S._integrate_ray_step(acc, counted, x4, st, Δλ) === S._integrate_ray_step(acc, slab, x4, st, Δλ)
+		@test counts(() -> S._integrate_ray_step(acc, counted, x4, st, Δλ)) == 1
+		@test S.render(ray, counted, what) === S.render(ray, slab, what)
+		@test counts(() -> S.render(ray, counted, what)) == ray.nz
+	end
+	@test S.step_contribution(counted, x4, st, Δλ) === S.step_contribution(slab, x4, st, Δλ)
+	@test counts(() -> S.step_contribution(counted, x4, st, Δλ)) == 1
+	@test S.ray_contribution_profile(counted, ray) == S.ray_contribution_profile(slab, ray)
+	@test S.ray_contribution_profile(counted, ray, S.StokesLinear()) == S.ray_contribution_profile(slab, ray, S.StokesLinear())
+	@test counts(() -> S.ray_contribution_profile(counted, ray, S.StokesLinear())) == ray.nz
 end

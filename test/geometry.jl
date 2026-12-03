@@ -1,12 +1,11 @@
 @testitem "Conical geometry" begin
     import Synchray as S
 
-	axis = SVector(0, 0, 1)
 	φj = 0.05
 	z = 1.0 .. 5.0
-	
-	geom = Geometries.Conical(axis, φj, z)
-	@test S.geometry_axis(geom) == axis
+
+	geom = Geometries.Conical(RotY(0.0), φj, z)
+	@test S.geometry_axis(geom) ≈ SVector(0, 0, 1)
 	
 	x4_on_axis = S.FourPosition(0, 0, 0, 2.0)
 	coords = S.natural_coords(geom, x4_on_axis)
@@ -35,63 +34,44 @@
 	ray = S.RayZ(; x0=S.FourPosition(0, 0, 0, 0), k=2, nz=1024)
 	@test S.z_interval(geom, ray) == z
 	
-	# prepare_for_computations should cache trig
+	# prepare_for_computations caches trig and stores the rotation as a matrix
 	geom_prepared = S.prepare_for_computations(geom)
 	@test tan(geom_prepared.φj) ≈ tan(φj)
 	@test cos(geom_prepared.φj) ≈ cos(φj)
-	
-	new_axis = normalize(SVector(1, 0, 1))
-	geom_new = @set S.geometry_axis(geom) = new_axis
-	@test S.geometry_axis(geom_new) == new_axis
-	@test S.geometry_axis(geom) == axis  # original unchanged
+	@test geom_prepared.rotation_local_to_lab isa S.RotMatrix3{Float64}
+	@test S.geometry_axis(geom_prepared) == S.geometry_axis(geom)
+	@test S.prepare_for_computations(geom_prepared) == geom_prepared
+
+	geom_new = @set geom.rotation_local_to_lab = RotY(π/4)
+	@test S.geometry_axis(geom_new) ≈ SVector(1, 0, 1) / √2
 end
 
 @testitem "Coordinate transformations" begin
     import Synchray as S
 
-	axis = normalize(SVector(1, 0, 1))
-	geom = S.Geometries.Conical(; axis, φj=0.1, z=1.0 .. 5.0)
-
-	R = S.rotation_local_to_lab(geom)
-	@test size(R) == (3, 3)
-	@test det(R) ≈ 1  # proper rotation
-
+	geom = S.Geometries.Conical(; rotation_local_to_lab=RotY(π/4), φj=0.1, z=1.0 .. 5.0)
 	r_lab = SVector(1.0, 2.0, 3.0)
-	r_local = S.rotate_lab_to_local(geom, r_lab)
-	r_back = S.rotate_local_to_lab(geom, r_local)
-	@test r_back ≈ r_lab
-	
-	# For axis-aligned geometry, local z should align with axis
-	geom_z = S.Geometries.Conical(; axis=SVector(0, 0, 1), φj=0.1, z=1.0 .. 5.0)
-	R_z = S.rotation_local_to_lab(geom_z)
-	@test R_z[:, 3] ≈ SVector(0, 0, 1)  # ez = axis
-	
-	# Arbitrary axis roundtrip
-	axis_arb = normalize(SVector(0.2, -0.7, 0.4))
-	geom_arb = Geometries.Conical(axis_arb, 0.1, 1.0 .. 5.0)
+	@test S.rotate_lab_to_local(geom, r_lab) ≈ SVector(1 - 3, 2√2, 1 + 3) / √2
+	@test S.rotate_local_to_lab(geom, S.rotate_lab_to_local(geom, r_lab)) ≈ r_lab
+
+	# composed rotation: local z is the axial component, roundtrip is exact
+	geom_arb = Geometries.Conical(RotZ(0.7) * RotY(1.1) * RotX(-0.3), 0.1, 1.0 .. 5.0)
 	r_arb = SVector(1.1, -0.3, 2.7)
 	r_local_arb = S.rotate_lab_to_local(geom_arb, r_arb)
-	r_back_arb = S.rotate_local_to_lab(geom_arb, r_local_arb)
-	@test r_back_arb ≈ r_arb
-	@test r_local_arb[3] ≈ dot(r_arb, axis_arb)  # local z = axial component
-	
-	# Rotation matrix is minimal rotation from lab
-	# Axis tilted by θ around lab-y: expect ey == ŷ and (ex, ez) rotated by θ
+	@test S.rotate_local_to_lab(geom_arb, r_local_arb) ≈ r_arb
+	@test r_local_arb[3] ≈ dot(r_arb, S.geometry_axis(geom_arb))
+
+	# rotation columns are the local axes in lab coordinates
 	@testset for θ in [0, 0.1, π/2, deg2rad(175)]
-		axis_y = normalize(SVector(sin(θ), 0, cos(θ)))
-		geom_y = Geometries.Conical(axis_y, 0.1, 1.0 .. 5.0)
-		R_y = S.rotation_local_to_lab(geom_y)
-		ex, ey, ez = eachcol(R_y)
-		@test ez ≈ axis_y
+		# tilted by θ around lab-y
+		ex, ey, ez = eachcol(S.rotation_local_to_lab(Geometries.Conical(RotY(θ), 0.1, 1.0 .. 5.0)))
+		@test ez ≈ SVector(sin(θ), 0, cos(θ))
 		@test ey ≈ SVector(0, 1, 0)
 		@test ex ≈ SVector(cos(θ), 0, -sin(θ))
-		
-		# Axis tilted by θ around lab-x: expect ex == x̂ and (ey, ez) rotated by θ
-		axis_x = normalize(SVector(0, sin(θ), cos(θ)))
-		geom_x = Geometries.Conical(axis_x, 0.1, 1.0 .. 5.0)
-		R_x = S.rotation_local_to_lab(geom_x)
-		ex, ey, ez = eachcol(R_x)
-		@test ez ≈ axis_x
+
+		# tilted by θ around lab-x, toward +y
+		ex, ey, ez = eachcol(S.rotation_local_to_lab(Geometries.Conical(RotX(-θ), 0.1, 1.0 .. 5.0)))
+		@test ez ≈ SVector(0, sin(θ), cos(θ))
 		@test ex ≈ SVector(1, 0, 0)
 		@test ey ≈ SVector(0, cos(θ), -sin(θ))
 	end
@@ -102,8 +82,7 @@ end
     using RectiGrids
 	
 	φj = 0.1
-	axis = SVector(sin(0.2), 0.0, cos(0.2))
-	geom = Geometries.Conical(axis, φj, 1.0 .. 10.0)
+	geom = Geometries.Conical(RotY(0.2), φj, 1.0 .. 10.0)
 	s_range = 0.0 .. 20.0
 
 	ray = S.RayZ(; x0=S.FourPosition(0.0, 1.0, 0.0, 0.0), k=1.0, nz=16)
@@ -114,7 +93,7 @@ end
 	# Line should have different s values at endpoints (s is z-component in local frame)
 	@test pts[1][3] != pts[2][3]
 
-	cam = S.CameraZ(; xys=grid(SVector, x=range(-1.0, 1.0, 8), y=range(-1.0, 1.0, 8)), nz=16, ν=1.0, t=0.0)
+	cam = S.CameraOrtho(; xys=grid(SVector, x=range(-1.0, 1.0, 8), y=range(-1.0, 1.0, 8)), nz=16, ν=1.0, t=0.0)
 	corners = S.camera_fov_in_local_coords(cam, geom; s_range)
 	
 	@test length(corners) == 4
@@ -149,29 +128,28 @@ end
 	@test S.direction3(ray_arb) ≈ n̂
 	@test S.frequency(ray_arb) ≈ 2.0
 
-	# Camera with arbitrary photon_direction: orthonormal screen basis
-	cam = S.CameraOrtho(;
-		photon_direction=SVector(1.0, 0.0, 1.0),
-		xys=SVector{2}[(0.0, 0.0)],
-		nz=64, ν=2.0, t=0.0,
-	)
-	@test cam.n ≈ n̂
-	@test norm(cam.e1) ≈ 1
-	@test norm(cam.e2) ≈ 1
-	@test dot(cam.e1, cam.n) ≈ 0 atol=√eps(1.0)
-	@test dot(cam.e2, cam.n) ≈ 0 atol=√eps(1.0)
-	@test dot(cam.e1, cam.e2) ≈ 0 atol=√eps(1.0)
-	@test cross(cam.n, cam.e1) ≈ cam.e2
-
+	# Camera frame: columns of the rotation are (e1, e2, photon direction)
 	uv = SVector(0.3, -0.2)
+	origin = SVector(0.5, -0.25, 1.0)
+	@testset for (R, n, e1, e2) in [
+		(RotY(π/4), SVector(1, 0, 1) / √2, SVector(1, 0, -1) / √2, SVector(0, 1, 0)),
+		(RotY(π/4) * RotZ(π/2), SVector(1, 0, 1) / √2, SVector(0, 1, 0), SVector(-1, 0, 1) / √2),
+		(RotX(π/2), SVector(0, -1, 0), SVector(1, 0, 0), SVector(0, 0, 1)),
+	]
+		cam = S.CameraOrtho(; rotation_local_to_lab=R, origin, xys=[SVector(0.0, 0.0)], nz=64, ν=2.0, t=0.5)
+		@test S.photon_direction(cam) ≈ n
+		ray_cam = S.camera_ray(cam, uv)
+		@test @swiz(ray_cam.x0.xyz) ≈ origin + uv[1] * e1 + uv[2] * e2
+		@test ray_cam.x0.t == 0.5
+		@test S.direction3(ray_cam) ≈ n
+		@test ray_cam.e1 ≈ e1
+		@test ray_cam.e2 ≈ e2
+		@test S.frequency(ray_cam) == 2.0
+	end
+
+	cam = S.CameraOrtho(; rotation_local_to_lab=RotY(π/4), xys=[SVector(0.0, 0.0)], nz=64, ν=2.0, t=0.0)
 	ray_cam = S.camera_ray(cam, uv)
-	expected_anchor = cam.origin + uv[1] * cam.e1 + uv[2] * cam.e2
-	@test S.SVector(ray_cam.x0.x, ray_cam.x0.y, ray_cam.x0.z) ≈ expected_anchor
-	@test ray_cam.x0.t ≈ cam.t
-	@test S.direction3(ray_cam) ≈ cam.n
-	@test ray_cam.e1 ≈ cam.e1
-	@test ray_cam.e2 ≈ cam.e2
-	@test S.frequency(ray_cam) ≈ cam.ν
+	expected_anchor = SVector(0.3, -0.2 * √2, -0.3) / √2
 
 	u_rest = S.FourVelocity(1.0, 0.0, 0.0, 0.0)
 	sphere_ortho = S.UniformSphere(;
@@ -182,16 +160,16 @@ end
 		αν=0.0,
 	)
 	cam_ortho_single = S.CameraOrtho(;
-		photon_direction=SVector(1.0, 0.0, 1.0),
+		rotation_local_to_lab=RotY(π/4),
 		xys=[uv],
 		nz=64, ν=2.0, t=0.0,
 	)
 	@test only(S.render(cam_ortho_single, sphere_ortho)) ≈ S.render(ray_cam, sphere_ortho)
 
 	cam_p = S.CameraPerspective(;
-		photon_direction=SVector(1.0, 0.0, 1.0),
+		rotation_local_to_lab=RotY(π/4),
 		origin=SVector(0.5, -0.25, 1.0),
-		xys=SVector{2}[(0.0, 0.0)],
+		xys=[SVector(0.0, 0.0)],
 		nz=64, ν=2.0, t=0.0,
 	)
 	uv_p = SVector(0.2, -0.1)
@@ -199,6 +177,8 @@ end
 	@test S.SVector(ray_p.x0.x, ray_p.x0.y, ray_p.x0.z) ≈ cam_p.origin
 	@test ray_p.x0.t ≈ cam_p.t
 	@test S.frequency(ray_p) ≈ cam_p.ν
+	# pinhole inversion: pixel (u, v) receives the photon traveling along camera-frame (−u, −v, 1)
+	@test S.direction3(ray_p) ≈ SVector(0.8 / √2, 0.1, 1.2 / √2) / √1.05
 
 	sphere_p = S.UniformSphere(;
 		center=S.FourPosition(0.0, (cam_p.origin + 5 * S.direction3(ray_p))...),
@@ -208,7 +188,7 @@ end
 		αν=0.0,
 	)
 	cam_p_single = S.CameraPerspective(;
-		photon_direction=SVector(1.0, 0.0, 1.0),
+		rotation_local_to_lab=RotY(π/4),
 		origin=SVector(0.5, -0.25, 1.0),
 		xys=[uv_p],
 		nz=64, ν=2.0, t=0.0,
@@ -218,6 +198,7 @@ end
 
 @testitem "Ellipsoid geometry" begin
 	import Synchray as S
+	using Random
 
 	u0 = S.FourVelocity(1.0, 0.0, 0.0, 0.0)  # stationary
 	wl = S.Geometries.InertialWorldline(S.FourPosition(0.0, 0.0, 0.0, 0.0), u0)
@@ -258,9 +239,38 @@ end
 	u_moving = S.FourVelocity(β)
 	wl_moving = S.Geometries.InertialWorldline(S.FourPosition(0.0, 0.0, 0.0, 0.0), u_moving)
 	geom_moving = S.Geometries.Ellipsoid(wl_moving, sizes)
-	zi_moving = S.z_interval(geom_moving, ray_center)
-	@test !isempty(zi_moving)
+	# photon z = t = s meets the sphere contracted to 1/γ: |s − βs| ≤ √0.75
+	@test S.z_interval(geom_moving, ray_center) ≈ -√3 .. √3
 	@test S.four_velocity(geom_moving, S.FourPosition(0,0,0,0)) === u_moving
+
+	# is_inside at rest, semi-axes (1, 2, 3): just inside and just outside each axis, at any time
+	geom_123 = S.Geometries.Ellipsoid(wl, SVector(1.0, 2.0, 3.0))
+	@testset for t in (0.0, 5.0), (x, y, z, inside) in [
+			(0.99, 0, 0, true), (1.01, 0, 0, false),
+			(0, -1.98, 0, true), (0, -2.02, 0, false),
+			(0, 0, 2.97, true), (0, 0, 3.03, false),
+			(0.5, 1.0, 1.5, true), (0.6, 1.2, 1.8, false)]
+		@test S.is_inside(geom_123, S.FourPosition(t, x, y, z)) == inside
+	end
+
+	# is_inside moving along z with γ = 2: z semi-axis 3 contracted to 1.5 about z = βt, transverse axes unchanged
+	geom_123_moving = S.Geometries.Ellipsoid(S.Geometries.InertialWorldline(S.FourPosition(0.0, 0.0, 0.0, 0.0), S.FourVelocity(SVector(0.0, 0.0, √3/2))), SVector(1.0, 2.0, 3.0))
+	@testset for t in (0.0, 4.0), (x, y, dz, inside) in [
+			(0, 0, 1.49, true), (0, 0, 1.51, false),
+			(0, 0, -1.49, true), (0, 0, -1.51, false),
+			(0.99, 0, 0, true), (1.01, 0, 0, false),
+			(0, 1.98, 0, true), (0, 2.02, 0, false)]
+		@test S.is_inside(geom_123_moving, S.FourPosition(t, x, y, √3/2 * t + dz)) == inside
+	end
+
+	# equal semi-axes: the same set as Ball
+	rng = Xoshiro(1)
+	ball_moving = S.Geometries.Ball(S.Geometries.InertialWorldline(S.FourPosition(1.0, 0.5, -0.5, 0.0), S.FourVelocity(SVector(0.3, -0.4, 0.6))), 2.0)
+	ell_moving = S.Geometries.Ellipsoid(ball_moving.center, SVector(2.0, 2.0, 2.0))
+	events = map(_ -> S.FourPosition(4 * rand(rng), (6 .* rand(rng, SVector{3}) .- 3)...), 1:1000)
+	@test map(x4 -> S.is_inside(ell_moving, x4), events) == map(x4 -> S.is_inside(ball_moving, x4), events)
+
+	@test @inferred(S.is_inside(S.to_float_type(Float32, geom_123_moving), S.FourPosition(0f0, 0f0, 0f0, 1.4f0)))
 end
 
 @testitem "Ball geometry" begin
@@ -342,7 +352,6 @@ end
 
 	geom = S.Geometries.Ball(S.Geometries.StationaryAtOrigin(), 1.0)
 
-	# static-at-origin: dispatch overrides the generic moving-Ball `false`
 	@test S.is_time_independent(geom) === true
 
 	# +ẑ by convention (no `axis` field)
@@ -454,8 +463,8 @@ end
 
 	# Constructors default to SlowLight
 	@test ray_slow.light === S.SlowLight()
-	@test S.CameraZ(; xys=grid(SVector, x=[0.0], y=[0.0]), nz=4, ν=1.0, t=0.0).light === S.SlowLight()
-	@test S.CameraOrtho(; photon_direction=SVector(1.0, 0.0, 1.0), xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=0.0).light === S.SlowLight()
+	@test S.CameraOrtho(; xys=grid(SVector, x=[0.0], y=[0.0]), nz=4, ν=1.0, t=0.0).light === S.SlowLight()
+	@test S.CameraOrtho(; rotation_local_to_lab=RotY(π/4), xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=0.0).light === S.SlowLight()
 	k = S.photon_k(2.0, SVector(0.0, 0.0, 1.0))
 	@test S.Ray(x0, k, SVector(1.0, 0.0, 0.0), SVector(0.0, 1.0, 0.0), 64).light === S.SlowLight()
 
@@ -483,18 +492,23 @@ end
 		@test SVector(S.direction4(r_fast).x, S.direction4(r_fast).y, S.direction4(r_fast).z) ≈ n̂
 	end
 
+	# camera rotations and their photon directions
+	cam_rotations = [
+		(RotY(0.0), SVector(0.0, 0.0, 1.0)),
+		(RotY(π/2), SVector(1.0, 0.0, 0.0)),
+		(RotZ(π/4) * RotY(acos(1/√3)), SVector(1.0, 1.0, 1.0) / √3),
+		(RotZ(2.0) * RotY(0.9) * RotZ(-0.4), SVector(sin(0.9) * cos(2.0), sin(0.9) * sin(2.0), cos(0.9))),
+	]
+
 	# event_on_camera_ray: exact formulas for both modes
 	t_obs = 2.5
 	r = SVector(3.0, 0.5, -0.25)
-	@testset for n̂ in [SVector(0.0, 0.0, 1.0),
-	                    SVector(1.0, 0.0, 0.0),
-	                    normalize(SVector(1.0, 1.0, 1.0)),
-	                    normalize(SVector(-0.3, 0.7, 0.5))]
-		up = abs(dot(SVector(0.0, 1.0, 0.0), n̂)) < 0.9 ? SVector(0.0, 1.0, 0.0) : SVector(1.0, 0.0, 0.0)
-		cam_slow = S.CameraOrtho(; photon_direction=n̂, up, xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=t_obs)
-		cam_fast = S.CameraOrtho(; photon_direction=n̂, up, xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=t_obs, light=S.FastLight())
+	@testset for (R, n̂) in cam_rotations
+		cam_slow = S.CameraOrtho(; rotation_local_to_lab=R, xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=t_obs)
+		cam_fast = S.CameraOrtho(; rotation_local_to_lab=R, xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=t_obs, light=S.FastLight())
+		@test S.photon_direction(cam_slow) ≈ n̂
 
-		s = dot(r - cam_slow.origin, cam_slow.n)
+		s = dot(r, n̂)
 
 		x4_slow = S.event_on_camera_ray(cam_slow, r)
 		x4_fast = S.event_on_camera_ray(cam_fast, r)
@@ -510,16 +524,13 @@ end
 
 	# camera_ray_anchor: exact formulas for both modes
 	x4 = S.FourPosition(7.5, -0.2, 1.1, 3.0)
-	@testset for n̂ in [SVector(0.0, 0.0, 1.0),
-	                    SVector(1.0, 0.0, 0.0),
-	                    normalize(SVector(1.0, 1.0, 1.0))]
-		up = abs(dot(SVector(0.0, 1.0, 0.0), n̂)) < 0.9 ? SVector(0.0, 1.0, 0.0) : SVector(1.0, 0.0, 0.0)
-		cam_slow = S.CameraOrtho(; photon_direction=n̂, up, xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=t_obs)
-		cam_fast = S.CameraOrtho(; photon_direction=n̂, up, xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=t_obs, light=S.FastLight())
+	@testset for (R, n̂) in cam_rotations
+		cam_slow = S.CameraOrtho(; rotation_local_to_lab=R, xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=t_obs)
+		cam_fast = S.CameraOrtho(; rotation_local_to_lab=R, xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=t_obs, light=S.FastLight())
 
 		r_lab = SVector(x4.x, x4.y, x4.z)
-		s = dot(r_lab - cam_slow.origin, cam_slow.n)
-		r_screen = r_lab - s * cam_slow.n
+		s = dot(r_lab, n̂)
+		r_screen = r_lab - s * n̂
 
 		anchor_slow = S.camera_ray_anchor(cam_slow, x4)
 		anchor_fast = S.camera_ray_anchor(cam_fast, x4)
@@ -543,37 +554,31 @@ end
 
 	# --- CameraOrtho: roundtrip with camera_ray ---
 	# For arbitrary-angle ortho camera, image_coordinates should invert camera_ray's anchor offset
-	@testset for n̂ in [SVector(0.0, 0.0, 1.0),
-	                    normalize(SVector(1.0, 0.0, 1.0)),
-	                    normalize(SVector(-0.3, 0.7, 0.5))]
-		up = abs(dot(SVector(0.0, 1.0, 0.0), n̂)) < 0.9 ? SVector(0.0, 1.0, 0.0) : SVector(1.0, 0.0, 0.0)
-		cam = S.CameraOrtho(; photon_direction=n̂, up, xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
+	cam_rotations = [RotY(0.0), RotY(π/4), RotZ(2.0) * RotY(0.9) * RotZ(-0.4)]
+	@testset for R in cam_rotations
+		cam = S.CameraOrtho(; rotation_local_to_lab=R, origin=SVector(0.5, -0.25, 1.0), xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
 
 		uv = SVector(0.7, -0.4)
 		ray = S.camera_ray(cam, uv)
 		r_anchor = SVector(ray.x0.x, ray.x0.y, ray.x0.z)
 		@test S.image_coordinates(cam, r_anchor) ≈ uv
 
-		# Point displaced along n from the anchor should project to the same uv (ortho: depth is ignored)
-		r_deep = r_anchor + 5.3 * cam.n
+		# Point displaced along the ray from the anchor should project to the same uv (ortho: depth is ignored)
+		r_deep = r_anchor + 5.3 * S.direction3(ray)
 		@test S.image_coordinates(cam, r_deep) ≈ uv
 	end
 
-	# --- CameraOrtho: explicit decomposition for CameraZ ---
-	cam_z = S.CameraZ(; xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
+	# --- CameraOrtho: explicit decomposition for the identity rotation ---
+	cam_z = S.CameraOrtho(; xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
 	r = SVector(1.5, -2.3, 7.0)
 	uv = S.image_coordinates(cam_z, r)
-	# CameraZ has e1=x̂, e2=ŷ, n=ẑ, origin=0 — so image_coordinates is just (x, y)
+	# identity rotation: e1=x̂, e2=ŷ, photon direction ẑ, origin=0 — so image_coordinates is just (x, y)
 	@test uv ≈ SVector(r[1], r[2])
 
 	# --- CameraPerspective: roundtrip with camera_ray ---
 	# A point along the ray from camera_ray(cam, uv) should project back to uv
-	@testset for n̂ in [SVector(0.0, 0.0, 1.0),
-	                    normalize(SVector(1.0, 0.0, 1.0)),
-	                    normalize(SVector(-0.3, 0.7, 0.5))]
-		up = abs(dot(SVector(0.0, 1.0, 0.0), n̂)) < 0.9 ? SVector(0.0, 1.0, 0.0) : SVector(1.0, 0.0, 0.0)
-		origin = SVector(0.5, -0.25, 1.0)
-		cam_p = S.CameraPerspective(; photon_direction=n̂, up, origin, xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
+	@testset for R in cam_rotations
+		cam_p = S.CameraPerspective(; rotation_local_to_lab=R, origin=SVector(0.5, -0.25, 1.0), xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
 
 		uv = SVector(0.3, -0.15)
 		ray = S.camera_ray(cam_p, uv)
@@ -588,14 +593,14 @@ end
 
 	# --- CameraPerspective: known tangent values ---
 	# On-axis point should give (0, 0)
-	cam_p0 = S.CameraPerspective(; photon_direction=SVector(0.0, 0.0, 1.0), origin=SVector(0.0, 0.0, 0.0),
-		xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
+	cam_p0 = S.CameraPerspective(; origin=SVector(0.0, 0.0, 0.0),
+		xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
 	@test S.image_coordinates(cam_p0, SVector(0.0, 0.0, 5.0)) ≈ SVector(0.0, 0.0) atol=1e-14
 	# Point at 45° in e1 direction: pinhole inversion gives uv[1] ≈ -1
 	@test S.image_coordinates(cam_p0, SVector(5.0, 0.0, 5.0)) ≈ SVector(-1.0, 0.0) atol=1e-12
 
 	# --- FourPosition overload: ignores time ---
-	cam = S.CameraOrtho(; photon_direction=normalize(SVector(1.0, 1.0, 1.0)), xys=SVector{2}[(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
+	cam = S.CameraOrtho(; rotation_local_to_lab=RotZ(2.0) * RotY(0.9), xys=[SVector(0.0, 0.0)], nz=4, ν=1.0, t=0.0)
 	r3 = SVector(1.0, -0.5, 2.0)
 	x4 = S.FourPosition(999.0, r3...)
 	@test S.image_coordinates(cam, x4) ≈ S.image_coordinates(cam, r3)

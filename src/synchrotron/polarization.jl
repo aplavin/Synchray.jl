@@ -1,8 +1,12 @@
-# Linear polarization Stokes vector (I,Q,U) in some chosen screen basis.
-#
-# Notes:
-# - `I` is total specific intensity (or its invariant form, depending on caller).
-# - `Q,U` encode linear polarization relative to the basis; changing basis rotates (Q,U) by 2χ.
+"""
+	StokesIQU(I, Q, U)
+
+Linearly polarized Stokes vector in a screen basis: no circular polarization.
+Changing the basis rotates `(Q, U)` by 2χ; `I` is invariant.
+
+Supports the PolarizedTypes.jl API with `V = 0`: `StokesParams(s)`, `CoherencyMatrix(s, basis...)`,
+`evpa`, `linearpol`, `mpol`, `polarization`, `fracpolarization`, `polellipse`.
+"""
 struct StokesIQU{T} <: FieldVector{3,T}
 	I::T
 	Q::T
@@ -11,117 +15,16 @@ end
 
 StaticArrays.similar_type(::Type{<:StokesIQU}, ::Type{T}, s::Size{(3,)}) where {T} = StokesIQU{T}
 
-evpa(s::StokesIQU) = 0.5 * atan(s.U, s.Q)  # electric vector position angle
+PolarizedTypes.StokesParams(s::StokesIQU) = StokesParams(s.I, s.Q, s.U, zero(s.I))
+PolarizedTypes.CoherencyMatrix(s::StokesIQU, bases...) = CoherencyMatrix(StokesParams(s), bases...)
+PolarizedTypes.CoherencyMatrix{B1,B2}(s::StokesIQU) where {B1,B2} = CoherencyMatrix{B1,B2}(StokesParams(s))
 
-
-# Intrinsic synchrotron normal-mode pair (⊥, ∥) in the field-aligned basis.
-#
-# Convention (Rybicki–Lightman): +Q ≡ I_⊥ − I_∥, where ⊥/∥ refer to the
-# E-vector orientation relative to the projected magnetic field B′_⊥.
-struct ModePerpPar{T} <: FieldVector{2,T}
-	perp::T
-	par::T
-end
-
-
-# Mode-space state used by the polarized transfer integrator: (I_⊥, I_∥, U).
-#
-# In normal-mode space, ⊥ and ∥ decouple for absorption/emission (no Faraday terms).
-struct ModePerpParU{T} <: FieldVector{3,T}
-	perp::T
-	par::T
-	U::T
-end
-
-# Fractional linear polarization for power-law electrons, for emissivity and absorption:
-# Π_j(p) ≡ j_Q / j_I,  Π_α(p) ≡ α_Q / α_I.
-@inline _Pi_j(p::T) where {T} = (p + 1) / (p + T( 7 / 3))
-@inline _Pi_a(p::T) where {T} = (p + 2) / (p + T(10 / 3))
-
-# Convert between Stokes (I,Q) and intrinsic modes (I_⊥, I_∥):
-# I = I_⊥ + I_∥,  Q = I_⊥ − I_∥.
-@inline modes_from_IQ(I, Q) = ModePerpPar((I + Q)/2, (I - Q)/2)
-@inline modes_from_IQU(s::StokesIQU) = ModePerpParU((s.I + s.Q)/2, (s.I - s.Q)/2, s.U)
-@inline stokes_IQ(m::ModePerpPar) = (I=m.perp + m.par, Q=m.perp - m.par)
-@inline stokes_IQU(m::ModePerpParU) = StokesIQU(m.perp + m.par, m.perp - m.par, m.U)
-
-# Dispatch on field type for polarized coefficients
-
-@inline _emissivity_absorption_polarized_field(model, jI, αI, field::FullyTangled, k′) = begin
-	# Conservative placeholder: unresolved tangling depolarizes.
-	j = ModePerpPar(jI/2, jI/2)
-	a = ModePerpPar(αI, αI)
-	return (j, a)
-end
-
-# Unified method for TangledOrderedMixture polarization (both isotropic and anisotropic electrons)
-@inline _emissivity_absorption_polarized_field(
-	model::Union{IsotropicPowerLawElectrons, AnisotropicPowerLawElectrons, PitchyPowerLawElectrons},
-	jI, αI,
-	field::TangledOrderedMixture,
-	k′::FourFrequency
-) = begin
-	# Incoherent mixture: tangled (unpolarized) + ordered (polarized) components.
-	# Effective: Π_eff = Π * f * (A_ordered / A_mixed)
-	# For anisotropic electrons, A_ordered includes the pitch-angle factor φ(θ_Bn).
-
-	p = _value(model.p)
-	Πj = _Pi_j(p)
-	Πα = _Pi_a(p)
-
-	κ = field.kappa
-	f = κ == Inf ? one(float(κ)) : κ / (one(κ) + κ)
-
-	ν = frequency(k′)
-	b = field.b
-	B = norm(b)
-	n = (@swiz k′.xyz) / ν
-	invB = inv₀(B)
-	sinθ = clamp(norm(cross(b, n)) * invB, 0, 1)
-	cosθ = dot(b, n) * invB
-
-	qj = _half(model.p + StaticNum{1}())
-	qa = _half(model.p + StaticNum{2}())
-
-	# Compute ordered component angle factors using pitch-angle anisotropy factor
-	# (φ=1 for isotropic electrons, φ(θ_Bn) for anisotropic electrons)
-	φ = _phi_theta(model, cosθ^2)
-	Aj_ordered = φ * sinθ^qj
-	Aa_ordered = φ * sinθ^qa
-
-	# Compute mixed angle factors (as in Stokes-I code)
-	Aj_mixed = muladd(f, Aj_ordered - model.sinavg_j, model.sinavg_j)
-	Aa_mixed = muladd(f, Aa_ordered - model.sinavg_a, model.sinavg_a)
-
-	# Effective polarization fractions with safe division
-	Πj_eff = Aj_mixed > 0 ? Πj * f * Aj_ordered / Aj_mixed : zero(Πj)
-	Πα_eff = Aa_mixed > 0 ? Πα * f * Aa_ordered / Aa_mixed : zero(Πα)
-
-	# Split into normal modes using effective fractions
-	j = ModePerpPar((1 + Πj_eff)/2 * jI, (1 - Πj_eff)/2 * jI)
-	a = ModePerpPar((1 + Πα_eff) * αI, (1 - Πα_eff) * αI)
-
-	return (j, a)
-end
-
-@inline _emissivity_absorption_polarized_field(model, jI, αI, field::SVector{3}, k′) = begin
-	# Ordered field: use intrinsic polarization fractions.
-	p = _value(model.p)
-	Πj = _Pi_j(p)
-	Πα = _Pi_a(p)
-
-	# This Π-based mode split is exact for the currently implemented synchrotron models.
-	# In particular, for `AnisotropicPowerLawElectrons` the direction-dependent factor φ(θBn)
-	# multiplies both Stokes-I emissivity and absorption returned by `emissivity_absorption`.
-	# Since Π_j = jQ/jI and Π_α = αQ/αI are ratios, this common prefactor cancels and the
-	# intrinsic polarization fractions (and thus the mode split) are unchanged.
-
-	j = ModePerpPar((1 + Πj)/2 * jI, (1 - Πj)/2 * jI)
-	# For absorption in normal modes: αI = (α_⊥ + α_∥)/2.
-	a = ModePerpPar((1 + Πα) * αI, (1 - Πα) * αI)
-	return (j, a)
-end
-
+PolarizedTypes.evpa(s::StokesIQU) = evpa(StokesParams(s))
+PolarizedTypes.linearpol(s::StokesIQU) = linearpol(StokesParams(s))
+PolarizedTypes.mpol(s::StokesIQU) = mpol(StokesParams(s))
+PolarizedTypes.polarization(s::StokesIQU) = polarization(StokesParams(s))
+PolarizedTypes.fracpolarization(s::StokesIQU) = fracpolarization(StokesParams(s))
+PolarizedTypes.polellipse(s::StokesIQU) = polellipse(StokesParams(s))
 
 
 # Project v into the plane orthogonal to n (i.e. remove the component along n).
@@ -192,9 +95,8 @@ Convention note (used throughout the polarized transfer code):
 
 - The *field-aligned Stokes basis* takes the +Q axis along `e_perp` (electric field
 	perpendicular to the projected magnetic field).
-- With this choice, `ModePerpPar(perp, par)` corresponds to intensities with the
-	E-vector along `(e_perp, e_par)` respectively, and in the field basis
-	Q ≡ I_⊥ − I_∥.
+- With this choice, the normal modes I_⊥ = (I + Q)/2 and I_∥ = (I − Q)/2 are intensities with the
+	E-vector along `(e_perp, e_par)` respectively.
 
 If `B′ ∥ n′` (vanishing projection), uses an arbitrary screen basis instead.
 """
@@ -204,24 +106,13 @@ If `B′ ∥ n′` (vanishing projection), uses an arbitrary screen basis instea
 	@boundscheck @assert all(!isnan, b̂)
 	bp = _project_to_plane(b̂, n′)
 	if dot(bp, bp) == 0
-		(e_par, e_perp) = _arbitrary_screen_basis(n′)
-		return (e_par, e_perp)
+		# in the number type of the field-aligned axes (e.g. a Dual field): one return type for both branches
+		FT = float(promote_type(eltype(n′), eltype(B′)))
+		return map(e -> convert(SVector{3, FT}, e), _arbitrary_screen_basis(n′))
 	end
 	e_par = bp / norm(bp)
 	e_perp = cross(n′, e_par)
 	return (e_par, e_perp)
-end
-
-linear_polarization_basis_from_B(n′::SVector{3}, B′::FullyTangled) = _arbitrary_screen_basis(n′)
-
-linear_polarization_basis_from_B(n′::SVector{3}, B′::TangledOrderedMixture) = linear_polarization_basis_from_B(n′, B′.b)
-
-@inline stokes_QU_rotation(χ) = let
-	# Rotate Stokes (Q,U) for a basis rotation by χ in the screen plane (2χ law).
-	s, c = sincos(χ)
-	c2 = muladd(c, c, -(s * s))
-	s2 = 2 * s * c
-	@SMatrix [c2 s2; -s2 c2]
 end
 
 """
@@ -248,11 +139,17 @@ and uses the standard 2χ law for Stokes parameters.
 	@SMatrix [c2 s2; -s2 c2]
 end
 
-# Apply a Q/U rotation matrix to a (Q,U) 2-vector.
-@inline rotate_QU(R, QU::SVector{2}) = R * QU
-
-# Rotate full Stokes (I,Q,U); I is invariant under basis rotations.
-@inline rotate_QU(R, s::StokesIQU) = let
-	QU = rotate_QU(R, @swiz s.QU)
+# Rotate the (Q, U) of a Stokes vector; I and V are invariant under basis rotations.
+@inline rotate_QU(R, s::StokesIQU) = let QU = R * SVector(s.Q, s.U)
 	StokesIQU(s.I, QU...)
 end
+@inline rotate_QU(R, s::StokesParams) = let QU = R * SVector(s.Q, s.U)
+	StokesParams(s.I, QU..., s.V)
+end
+
+# The rotation (Q, U)_field = R·(Q, U)_camera into the field-aligned basis (+Q along e_perp) of the comoving field
+# direction `B′`, for the photon state `st` in a medium moving with `u`; `nothing` without a field direction.
+@inline field_basis_rotation(u::FourVelocity, st::RayState, B′::SVector{3}) = let (n′, e1′, e2′) = comoving_screen_basis(u, st)
+	stokes_QU_rotation(e1′, e2′, last(linear_polarization_basis_from_B(n′, B′)))
+end
+@inline field_basis_rotation(u, st, ::Nothing) = nothing

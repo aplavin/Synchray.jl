@@ -14,3 +14,6 @@ RectiGrids = "8ac6971d-971d-971d-971d-971d5ab1a71a"
 StructArrays = "09ab397b-f2b6-538f-b94a-2f83cf4a842a"
 Synchray = "00000000-0000-4000-b000-202512310000"
 UnitfulAngles = "6fb2a4bd-7999-5318-a3b2-8ad61056cd98"
+
+[sources]
+Synchray = {path = ".."}

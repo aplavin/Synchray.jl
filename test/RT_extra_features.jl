@@ -12,7 +12,7 @@
 
 	# Grid chosen so one pixel center lies near the boundary but still inside.
 	xs = range(-1.5..1.5, step=0.3)  # step == 0.3, includes x=0.9 and y=0
-	cam = S.CameraZ(; xys=grid(SVector, xs, xs), nz=512, ν=1, t=0)
+	cam = S.CameraOrtho(; xys=grid(SVector, xs, xs), nz=512, ν=1, t=0)
 
 	img0 = S.render(cam, sphere)
 	img3 = S.render(cam, sphere; adaptive_supersampling=3)

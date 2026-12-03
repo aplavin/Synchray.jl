@@ -4,7 +4,7 @@ include("helpers.jl")
 function colored_ellipsoid_doppler(; render_rgb_fn=render_rgb, log_path=nothing, suffix="")
     log_path !== nothing && log_section!(log_path, "colored_ellipsoid_doppler")
 
-    cam_base = S.CameraZ(;
+    cam_base = S.CameraOrtho(;
         xys = grid(SVector, x=range(-2.0..2.0, 256), y=range(-2.0..2.0, 256)),
         nz = 256,
         ν = 1.0,  # placeholder, overridden per channel
@@ -62,7 +62,7 @@ end
 function combined_three_ellipsoids(; render_rgb_fn=render_rgb, log_path=nothing, suffix="")
     log_path !== nothing && log_section!(log_path, "combined_three_ellipsoids")
 
-    cam_base = S.CameraZ(;
+    cam_base = S.CameraOrtho(;
         xys = grid(SVector, x=range(-4.0..4.0, 512), y=range(-4.0..4.0, 512)),
         nz = 256,
         ν = 1.0,
@@ -123,7 +123,7 @@ end
 function animated_flying_ellipsoid(; render_rgb_fn=render_rgb, log_path=nothing, suffix="", nframes=120)
     log_path !== nothing && log_section!(log_path, "animated_flying_ellipsoid")
 
-    cam_base = S.CameraZ(;
+    cam_base = S.CameraOrtho(;
         xys = grid(SVector, x=range(-5.0..5.0, 256), y=range(-5.0..5.0, 256)),
         nz = 256,
         ν = 1.0,
@@ -192,7 +192,6 @@ function combined_three_ellipsoids_perspective(; render_rgb_fn=render_rgb, log_p
     log_path !== nothing && log_section!(log_path, "combined_three_ellipsoids_perspective")
 
     cam_base = S.CameraPerspective(;
-        photon_direction = SVector(0.0, 0.0, 1.0),
         origin = SVector(0.0, 0.0, 20.0),
         xys = grid(SVector, x=range(-0.5..0.5, 512), y=range(-0.5..0.5, 512)),
         nz = 256,
@@ -255,7 +254,6 @@ function perspective_xy_movers(; render_rgb_fn=render_rgb, log_path=nothing, suf
     log_path !== nothing && log_section!(log_path, "perspective_xy_movers")
 
     cam_base = S.CameraPerspective(;
-        photon_direction = SVector(0.0, 0.0, 1.0),
         origin = SVector(0.0, 0.0, 9.0),
         xys = grid(SVector, x=range(-1..1, 256), y=range(-1..1, 256)),
         nz = 256,

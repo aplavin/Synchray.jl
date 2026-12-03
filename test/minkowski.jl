@@ -115,6 +115,33 @@ end
     @test uhi.t ≈ γ
 end
 
+@testitem "construct(FourVelocity, gamma => γ, direction3 => dir)" begin
+    import Synchray as S
+
+    # γ = 10 along ẑ: γβ = √99
+    @test S.construct(S.FourVelocity, S.gamma => 10.0, S.direction3 => SVector(0.0, 0, 1)) ≈ S.FourVelocity(10.0, 0, 0, 9.9498743710662) rtol=1e-14
+    # γ = 2 along (1, 1, 0)/√2: γβ = √3
+    @test S.construct(S.FourVelocity, S.gamma => 2.0, S.direction3 => normalize(SVector(1.0, 1, 0))) ≈
+        S.FourVelocity(2.0, 1.224744871391589, 1.224744871391589, 0) rtol=1e-14
+    # no direction (the radial direction at the origin): the rest frame, as with `beta`
+    @testset for FT in (Float64, Float32)
+        u0 = @inferred S.construct(S.FourVelocity, S.gamma => FT(10), S.direction3 => zero(SVector{3, FT}))
+        @test u0 === S.FourVelocity(one(FT), 0, 0, 0)
+        @test u0 === S.construct(S.FourVelocity, S.beta => FT(0.99), S.direction3 => zero(SVector{3, FT}))
+    end
+    # unit directions: u.t = γ, a unit four-velocity
+    @testset for FT in (Float64, Float32), γ in (1.0001, 1.01, 1.5, 10.0, 100.0)
+        dir = normalize(SVector{3, FT}(0.3, -0.5, 0.8))
+        u = @inferred S.construct(S.FourVelocity, S.gamma => FT(γ), S.direction3 => dir)
+        @test u isa S.FourVelocity{FT}
+        @test u.t === FT(γ)
+        @test -S.minkowski_dot(u, u) ≈ 1 rtol=4eps(FT) * γ^2
+    end
+    # through γ: d(γβ)/dγ = γ/√(γ² − 1) = 10/√99
+    du = S.ForwardDiff.derivative(γ -> S.construct(S.FourVelocity, S.gamma => γ, S.direction3 => SVector(0.0, 0, 1)), 10.0)
+    @test du ≈ SVector(1.0, 0, 0, 1.0050378152592121) rtol=1e-14
+end
+
 @testitem "Float32 lorentz_unboost null-vector stability" begin
     import Synchray as S
 

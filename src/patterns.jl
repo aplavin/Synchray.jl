@@ -93,32 +93,6 @@ end
 @inline (t::TophatBump)(χ) = χ < 1 ? t.f_peak : one(t.f_peak)
 
 """
-    InvertedProfile{T}
-
-Wraps a profile to compute exact pointwise reciprocals.
-
-For any profile `p`, `InvertedProfile(p)(χ) == 1 / p(χ)` exactly.
-Use `inv(profile)` to create inverted profiles.
-
-# Example
-```julia
-g = GaussianBump(f_peak=3.0)
-g_inv = inv(g)  # Returns InvertedProfile(g)
-@assert g(χ) * g_inv(χ) ≈ 1.0  # Exact inverse at all χ
-```
-"""
-struct InvertedProfile{T}
-	inner::T
-end
-
-@inline (p::InvertedProfile)(χ) = inv(p.inner(χ))
-
-# Inverse operations: exact pointwise reciprocals
-Base.inv(g::GaussianBump) = InvertedProfile(g)
-Base.inv(t::TophatBump) = TophatBump(inv(t.f_peak))  # Exact via parameter inversion
-Base.inv(p::InvertedProfile) = p.inner  # Double inversion recovers original
-
-"""
     ComplementedProfile{T}
 
 Wraps a profile to compute its spatial complement (swaps inside/outside regions).
@@ -298,14 +272,15 @@ Steps:
 	# should be orthogonal to u
 
 	e_par = _knot_velocity_axis(knot.u)  # unit principal axis in the knot rest space
-
-	Δ_par = minkowski_dot(e_par, Δ_rest)  # component along the principal axis
-	Δ_rest2 = minkowski_dot(Δ_rest, Δ_rest)  # squared rest-space distance (Δ_rest is spacelike)
-	# Numerical guard: small negative values can appear from roundoff.
-	Δ_perp2 = max(0, Δ_rest2 - Δ_par^2)  # squared distance transverse to e_par
-
 	(a_par, a_perp) = _knot_sizes(knot.sizing, τ, x_c, geom)  # rest-frame semi-axes (parallel, perpendicular)
-	return Δ_par^2 / a_par^2 + Δ_perp2 / a_perp^2
+
+	# in units of a_perp: squares of lengths overflow Float32 at pc in cm
+	Δ̂_rest = Δ_rest * inv(a_perp)
+	Δ̂_par = minkowski_dot(e_par, Δ̂_rest)  # component along the principal axis
+	Δ̂_rest2 = minkowski_dot(Δ̂_rest, Δ̂_rest)  # squared rest-space distance (Δ_rest is spacelike)
+	# Numerical guard: small negative values can appear from roundoff.
+	Δ̂_perp2 = max(0, Δ̂_rest2 - Δ̂_par^2)  # squared distance transverse to e_par
+	return (Δ̂_par * (a_perp / a_par))^2 + Δ̂_perp2
 end
 
 """
@@ -318,7 +293,8 @@ u⋅e_par = 0 and e_par⋅e_par = 1 (signature (-,+,+,+)).
 @inline _knot_velocity_axis(u::FourVelocity) = begin
 	β = beta(u)
 	βmag = √dot(β, β)
-	βhat = β / βmag
+	# at rest there is no axis: the zero vector makes χ a sphere of radius a_perp
+	βhat = iszero(βmag) ? zero(β) : β / βmag
 	γ = u.t
 	return FourPosition(γ * βmag, γ * βhat)
 end
@@ -417,12 +393,14 @@ function _validate_knot_causality(sizing::Patterns.CrossSectionSizing, u::FourVe
 		error("Unphysical knot sizing: derived rest-frame expansion speeds (v_perp=$v_perp, v_par=$v_parallel) must be < 1")
 	return nothing
 end
+_validate_knot_causality(sizing, u, geom) = nothing
 
 """
     validate_pattern(knot::EllipsoidalKnot, geom)
 
 Validate that a knot pattern is physically allowed for the given geometry.
 
+A knot at rest must have equal semi-axes: its long axis is the direction of motion.
 For `CrossSectionSizing` with `Conical` geometry, checks that the knot expansion
 speeds in its rest frame are subluminal.
 
@@ -433,13 +411,10 @@ region = EmissionRegion(geometry=Geometries.Conical(...), ...)
 validate_pattern(knot, region.geometry)  # Throws error if invalid
 ```
 """
-function validate_pattern(knot::Patterns.EllipsoidalKnot, geom::Geometries.Conical)
-	knot.sizing isa Patterns.CrossSectionSizing && _validate_knot_causality(knot.sizing, knot.u, geom)
-	return nothing
+function validate_pattern(knot::Patterns.EllipsoidalKnot, geom)
+	@assert !iszero(beta(knot.u)) || allequal(_knot_sizes(knot.sizing, 0, knot.x_c0, geom))  "a knot at rest is a sphere"
+	_validate_knot_causality(knot.sizing, knot.u, geom)
 end
-
-# Default: no validation needed for other geometry types
-validate_pattern(knot::Patterns.EllipsoidalKnot, geom) = nothing
 
 # Design note: For non-inertial worldlines, a cleaner design would be:
 #   worldline(tau) -> FourPosition       # worldline parameterized by proper time
@@ -471,7 +446,7 @@ For `FastLight`: finds the event at `t = cam.t` (simultaneity hyperplane).
     #   (x0.t + u.t·τ) - n̂·(x0_xyz + u_xyz·τ) = t_obs - n̂·origin
     #   τ·(u.t - n̂·u_xyz) = t_obs - n̂·origin - (x0.t - n̂·x0_xyz)
     (; x0, u) = wl
-    n̂ = cam.n
+    n̂ = photon_direction(cam)
     x0_xyz = @swiz x0.xyz
     u_xyz = @swiz u.xyz
     tau = (cam.t - dot(n̂, cam.origin) - (x0.t - dot(n̂, x0_xyz))) / (u.t - dot(n̂, u_xyz))
@@ -508,14 +483,11 @@ end
 @inline retarded_event(knot::Patterns.EllipsoidalKnot, cam::CameraOrtho) =
     retarded_event(Geometries.InertialWorldline(knot.x_c0, knot.u), cam)
 
-ustrip(knot::Patterns.EllipsoidalKnot) = @modify(x -> _u_to_code(x, UCTX.L0), knot.x_c0)
+to_code_units_own_fields(knot::Patterns.EllipsoidalKnot) = @modify(x -> _u_to_code(x, UCTX.L0), knot.x_c0)
+# both semi-axes share one type parameter: convert them together
+to_code_units_own_fields(s::Patterns.FixedSizing) = modify(x -> _u_to_code(x, UCTX.L0), s, Properties())
 
-"""
-Prepare precessing nozzle for computations by caching trig values.
-"""
-prepare_for_computations(nozzle::Patterns.PrecessingNozzle) = modify(Geometries.AngleTrigCached_fromangle, nozzle, @o _.θ_precession _.θ_nozzle)
+# cache trig values
+prepare_own_fields(nozzle::Patterns.PrecessingNozzle) = modify(Geometries.AngleTrigCached_fromangle, nozzle, @o _.θ_precession _.θ_nozzle)
 
-ustrip(nozzle::Patterns.PrecessingNozzle) = modify(x -> _u_to_code(x, UCTX.T0), nozzle, @o _.period)
-
-# Reads `x4.t` to determine retarded ejection time → time-dependent.
-@inline is_time_independent(::Patterns.PrecessingNozzle) = false
+to_code_units_own_fields(nozzle::Patterns.PrecessingNozzle) = @modify(x -> _u_to_code(x, UCTX.T0), nozzle.period)

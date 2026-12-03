@@ -1,7 +1,3 @@
-# using Pkg
-# Pkg.activate(@__DIR__)
-# Pkg.resolve()
-
 using DataManipulation
 using MakieExtra; import GLMakie
 using Unitful, UnitfulAstro
@@ -11,7 +7,6 @@ using AccessibleModels; using AccessibleModels: P
 using IntervarrrSets
 using DistributionsExtra
 using Interpolations
-using Rotations
 using PyFormattedStrings
 using OhMyThreads: tmap
 using SQLCollections, SQLite
@@ -94,15 +89,16 @@ axplot(scatter, widgets=[ip])(fig[1,1][2,1], (@lift FPlot($γpoints, (@o _.x), (
 γ_cross = @lift Profiles.LinearInterp(@p $γpoints map(_.x => _.γ) Tuple)::Any
 lines!(0..1, @lift (x->$γ_cross(x))::Any)
 
-camera = @lift S.CameraZ(;
+camera = @lift S.CameraOrtho(;
     xys=grid(SVector,
             x=range(-5..30, length=2*$params.img.npix) .* u"pc" |> LinRange,
             y=range(-5..5, length=$params.img.npix) .* u"pc" |> LinRange),
     ν=$params.img.ν1, $params.img.nz, $params.time.t,
-    mapfunc=_tmap) |> ustrip
+    mapfunc=_tmap) |> S.to_code_units
 
 jet = @lift let
-    axis = RotY($params.geom.ctrjet ? π - $params.geom.viewing_ang : $params.geom.viewing_ang) * SVector(0,0,1)
+    rotation_local_to_lab = RotY($params.geom.ctrjet ? π - $params.geom.viewing_ang : $params.geom.viewing_ang)
+    axis = rotation_local_to_lab * SVector(0,0,1)
     
     knot = S.Patterns.EllipsoidalKnot(
         x_c0=S.FourPosition(0.0u"pc", 0.0u"pc", 0u"pc", 0u"pc"),
@@ -129,24 +125,25 @@ jet = @lift let
     velocity_along = S.VelocitySpec(S.Directions.Radial(), S.gamma, S.Profiles.Transverse($γ_cross))
 
     region = S.EmissionRegion(;
-        geometry = S.Geometries.Conical(; axis, φj=$params.geom.opening_ang, z=$params.geom.z),
+        geometry = S.Geometries.Conical(; rotation_local_to_lab, φj=$params.geom.opening_ang, z=$params.geom.z),
         velocity = $params.geom.β_φ == 0 ? velocity_along : velocity_along + S.VelocitySpec(S.Directions.Toroidal(), S.beta, S.Profiles.RigidRotation(β_ref=$params.geom.β_φ, ρ_ref=1u"pc")),
         emission = S.SynchrotronEmission(;
-            ne,
             B = S.BFieldSpec(
                 S.Profiles.Axial(S.PowerLaw(-1; val0=$params.B.B0, s0=1u"pc")),
                 $params.B.ordered > 0 ? S.Directions.HelicalAT($params.B.helixψ) : S.Directions.Scalar(),
                 $params.B.ordered == 1 ? identity :
                 $params.B.ordered == 0 ? b->S.FullyTangled(b) :
-                b->S.TangledOrderedMixture(b; kappa=$params.B.ordered / (1 - $params.B.ordered)),
+                let ordered_fraction = $params.B.ordered  # captures only the number, not all of params
+                    b -> S.TangledOrderedMixture(b; ordered_fraction)
+                end,
             ),
-            electrons = $params.electrons.anis ?
-                S.AnisotropicPowerLawElectrons(;$params.electrons.p, η=$params.electrons.anis_η) :
-                S.IsotropicPowerLawElectrons(;$params.electrons.p),
+            electrons = ne => ($params.electrons.anis ?
+                S.PowerLawElectrons(; $params.electrons.p, pitch=S.AnisotropicPitch($params.electrons.anis_η), γmin=1) :
+                S.PowerLawElectrons(; $params.electrons.p, γmin=1)),
         ),
     )
     
-    S.prepare_for_computations(region |> ustrip)
+    S.prepare_for_computations(region |> S.to_code_units)
 end::Any
 
 xy_sel = Observable(SVector(0., 0.)u"pc")
@@ -161,7 +158,7 @@ Jcontrib = @lift let
         u = S.UCTX.L0 |> u"pc"
         x = S._u_to_code(x_u, S.UCTX.L0)
         ray = S.RayZ(; x0=S.FourPosition($camera.t, x, y, 0.0), k=$camera.ν, nz=$camera.nz)
-        prof = S.ray_contribution_profile_IQU($jet, ray)
+        prof = S.ray_contribution_profile($jet, ray, S.StokesLinear())
 
         maxcontrib = maximum(s -> s.I, prof.dIν_to_obs; init=0.0)
         map(prof) do step
@@ -200,8 +197,8 @@ let
     lines!(ax, (@lift (@swiz $ray_path.zx)); color=:cyan, linewidth=1, linestyle=:dash, xautolimits=false, yautolimits=false)
 end
 
-img_iqu = @lift let
-    (value, time) = @timed S.withunits(S.render, camera[], $jet, S.IntensityIQU())
+img_stokes = @lift let
+    (value, time) = @timed S.withunits(S.render, camera[], $jet, S.StokesLinear())
     @info "" time
     map(v -> ustrip.(u"Jy/mas^2", v), value) |> StructArray
 end
@@ -209,14 +206,14 @@ img_si = @lift S.render($camera, $jet, S.SpectralIndex())
 
 pos = fig[1:2,2][1,1]
 ax, hm = image(pos[1,1], 
-    (@lift $img_iqu.I),
+    (@lift $img_stokes.I),
     colormap=:turbo,
-    colorscale=(@lift SymLog(1/$params.img.dynrange * maximum($img_iqu.I))),
-    colorrange=(@lift (0, 1) .* maximum($img_iqu.I)),
+    colorscale=(@lift SymLog(1/$params.img.dynrange * maximum($img_stokes.I))),
+    colorrange=(@lift (0, 1) .* maximum($img_stokes.I)),
     interpolate=false,
     axis=(;title="Total intensity")
 )
-contour!((@lift $img_iqu.I), color=(:gray, 0.5), linewidth=1, levels=@lift @p maximum($img_iqu.I) maprange(log, (0.05/$params.img.dynrange * __)..__, length=30))
+contour!((@lift $img_stokes.I), color=(:gray, 0.5), linewidth=1, levels=@lift @p maximum($img_stokes.I) maprange(log, (0.05/$params.img.dynrange * __)..__, length=30))
 hlines!((@lift ustrip($yslice)); color=(:white, 0.5), linestyle=:dash)
 scatter!((@lift ustrip($xy_sel)); color=:transparent, markersize=15, marker=:circle, strokewidth=1, strokecolor=:cyan)
 Colorbar(pos[1,2], hm)
@@ -225,27 +222,27 @@ on(mouse_position_obs(ax; key=Mouse.left)) do pos
     xy_sel[] = pos * u"pc"
 end
 
-lines(fig[2,1][1,1], (@lift @p $img_iqu.I(x=Near(20u"pc"))  __ ./ maximum(__)))
+lines(fig[2,1][1,1], (@lift @p $img_stokes.I(x=Near(20u"pc"))  __ ./ maximum(__)))
 
 pos = fig[1:2,2][2,1]
 ax, hm = image(pos[1,1], 
-    (@lift LIC.polarization_lic($img_iqu |> _SA_to_regular |> permutedims;
+    (@lift LIC.polarization_lic($img_stokes |> _SA_to_regular |> permutedims;
         # combiner=LIC.BlendLinesOverlay(; lic_color=Makie.RGB(1.0, 1.0, 1.0),
         #        colormap=Makie.ColorSchemes.turbo,
-        # 	colorscale=SymLog(1/$params.img.dynrange * maximum($img_iqu.I)),
-        # 	colorrange=(0, 1) .* maximum($img_iqu.I),),
+        # 	colorscale=SymLog(1/$params.img.dynrange * maximum($img_stokes.I)),
+        # 	colorrange=(0, 1) .* maximum($img_stokes.I),),
         combiner=LIC.DraperyOverlay(; alpha=0.8, dark=false,
             colormap=Makie.ColorSchemes.turbo,
             colorscale=identity,
             colorrange=(0, 0.7)),
         # combiner=LIC.DraperyOverlay(; alpha=0.8, dark=true,
         #        colormap=Makie.ColorSchemes.turbo,
-        # 	colorscale=SymLog(1/$params.img.dynrange * maximum($img_iqu.I)),
-        # 	colorrange=(0, 1) .* maximum($img_iqu.I),),
+        # 	colorscale=SymLog(1/$params.img.dynrange * maximum($img_stokes.I)),
+        # 	colorrange=(0, 1) .* maximum($img_stokes.I),),
         # combiner=LIC.MultiplicativeDrapery(; alpha_dark=0.5, alpha_light=1,
         #        colormap=Makie.ColorSchemes.turbo,
-        # 	colorscale=SymLog(1/$params.img.dynrange * maximum($img_iqu.I)),
-        # 	colorrange=(0, 1) .* maximum($img_iqu.I),),
+        # 	colorscale=SymLog(1/$params.img.dynrange * maximum($img_stokes.I)),
+        # 	colorrange=(0, 1) .* maximum($img_stokes.I),),
         scale=2,
         noise_generator=LIC.SparseNoise(density=0.02, seed=42),
         # noise_generator=LIC.UpscaledNoise(scale=3, seed=42),

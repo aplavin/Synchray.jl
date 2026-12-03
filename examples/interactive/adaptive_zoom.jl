@@ -5,7 +5,6 @@
 using MakieExtra; import GLMakie
 using RectiGrids
 using AxisKeysExtra
-using Rotations
 using Metal
 using DataManipulation
 using Unitful
@@ -32,19 +31,18 @@ params, = SliderGrid(fig[0, 1:2], AccessibleModel((;
 # --- Jet model (reactive) ---
 
 jet = @lift let
-    axis = RotY(1.5u"°") * SVector(0, 0, 1)
+    rotation_local_to_lab = S.RotMatrix(RotY(1.5u"°"))  # stored as a matrix: this model is not prepared
 
     j = S.EmissionRegion(;
-        geometry = S.Geometries.Parabolic(; axis, R_ref=$params.R_ref, z_ref=50.0, a=$params.a, z=0.1..1000.0),
+        geometry = S.Geometries.Parabolic(; rotation_local_to_lab, R_ref=$params.R_ref, z_ref=50.0, a=$params.a, z=0.1..1000.0),
         velocity = S.VelocitySpec(S.Directions.Radial(), S.gamma, S.Profiles.Transverse(Returns(5.0))),
         emission = S.SynchrotronEmission(;
-            ne = S.Profiles.Axial(S.PowerLaw(-2*$params.a; val0=1.0, s0=1.0)),
             B = S.BFieldSpec(
                 S.Profiles.Axial(S.PowerLaw(-$params.a; val0=1.0, s0=1.0)),
                 S.Directions.Scalar(),
                 b -> S.FullyTangled(b),
             ),
-            electrons = S.IsotropicPowerLawElectrons(; p=2.5, Cj=1.0, Ca=10.0),
+            electrons = S.Profiles.Axial(S.PowerLaw(-2*$params.a; val0=1.0, s0=1.0)) => S.ScalingLawElectrons(; p=2.5, Cj=1.0, Ca=10.0),
         ),
     )
     # j |> S.prepare_for_computations(
@@ -61,7 +59,7 @@ view_rect = Observable(Rect2f(-5, -5, 35, 10))  # x: -5..30, y: -5..5
 function make_camera(view_rect, ν)
     @lift let
         xi, yi = intervals($view_rect)
-        S.CameraZ(;
+        S.CameraOrtho(;
             xys = grid(SVector,
                 x = range(xi, length=2*NPIX) |> LinRange,
                 y = range(yi, length=NPIX) |> LinRange),

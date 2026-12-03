@@ -1,7 +1,3 @@
-import Pkg
-Pkg.activate(@__DIR__)
-Pkg.resolve()
-
 outdir = ""  # set per-script by init_script(@__FILE__)
 
 const HAS_METAL = Sys.isapple()
@@ -40,7 +36,7 @@ log_section!(log_path, name) = open(io -> write(io, "$name()\n"), log_path, "a")
 
 function make_render_cpu(log_path)
     function(obj; extent, nz=256, npx=256, ν, t=0.0, what=S.Intensity(), adaptive_supersampling=false)
-        cam = S.CameraZ(; xys=grid(SVector, x=range(0±extent, npx), y=range(0±extent, npx)), nz, ν, t)
+        cam = S.CameraOrtho(; xys=grid(SVector, x=range(0±extent, npx), y=range(0±extent, npx)), nz, ν, t)
         open(log_path, "a") do io
             redirect_stdout(io) do
                 S.render(cam, obj, what; adaptive_supersampling)
@@ -53,7 +49,7 @@ end
 
 function make_render_metal(log_path)
     function(obj; extent, nz=512, npx=512, ν, t=0.0, what=S.Intensity(), adaptive_supersampling=false)
-        cam = S.CameraZ(; xys=grid(SVector, x=range(0±extent, npx), y=range(0±extent, npx)), nz, ν=Float32(ν), t)
+        cam = S.CameraOrtho(; xys=grid(SVector, x=range(0±extent, npx), y=range(0±extent, npx)), nz, ν=Float32(ν), t)
         obj32 = S.to_float_type(Float32, obj)
         cam_gpu = @p cam S.to_float_type(Float32) @modify(MtlArray, AxisKeys.keyless_unname(__.xys))
         open(log_path, "a") do io
@@ -67,13 +63,13 @@ function make_render_metal(log_path)
 end
 
 
-function evpa_ticks!(img_IQU; step=16, min_I_frac=0.03, color=:white)
-    Imax = maximum(:I, img_IQU)
+function evpa_ticks!(img_stokes; step=16, min_I_frac=0.03, color=:white)
+    Imax = maximum(:I, img_stokes)
 
     subimg = @p let
-        CartesianIndices(img_IQU)
+        CartesianIndices(img_stokes)
         first(__):CartesianIndex(step, step):last(__)
-        img_IQU[__]
+        img_stokes[__]
     end
 
     vals = @p let

@@ -6,7 +6,8 @@ function bk_jet_1_knot_snapshots_image(; render_field, log_path, suffix="")
 
     φj = 4u"°"
     θ = 3 * φj  # "small viewing angle", same as in bk_jet_image
-    axis = SVector(sin(θ), 0, cos(θ))
+    rotation_local_to_lab = RotY(θ)
+    axis = rotation_local_to_lab * SVector(0, 0, 1)
 
     knot = let
         x_c0 = S.FourPosition(0, 0.1 * axis)
@@ -16,12 +17,11 @@ function bk_jet_1_knot_snapshots_image(; render_field, log_path, suffix="")
     end
 
     jet = S.EmissionRegion(
-        geometry = S.Geometries.Conical(; axis, φj, z = 1e-3 .. 50.0),
+        geometry = S.Geometries.Conical(; rotation_local_to_lab, φj, z = 1e-3 .. 50.0),
         velocity = S.VelocitySpec(S.Directions.Radial(), S.beta, S.Profiles.Constant(0.995)),
         emission = S.SynchrotronEmission(
-            ne = S.Profiles.Modified(S.Profiles.Axial(S.PowerLaw(-2; val0=1.0, s0=1.0)), knot),
             B = S.BFieldSpec(S.Profiles.Axial(S.PowerLaw(-1; val0=1.0, s0=1.0)), S.Directions.Scalar(), b -> S.FullyTangled(b)),
-            electrons = S.IsotropicPowerLawElectrons(; p=2.3, Cj=1, Ca=1),
+            electrons = S.Profiles.Modified(S.Profiles.Axial(S.PowerLaw(-2; val0=1.0, s0=1.0)), knot) => S.ScalingLawElectrons(; p=2.3, Cj=1, Ca=1),
         ),
     ) |> S.prepare_for_computations
 
@@ -52,7 +52,7 @@ function precessing_nozzle_snapshots_image(; render_field, log_path, suffix="")
 
     φj = 4u"°"
     θ = 3 * φj
-    axis = SVector(sin(θ), 0, cos(θ))
+    rotation_local_to_lab = RotY(θ)
 
     nozzle = S.Patterns.PrecessingNozzle(
         θ_precession = 0.02,
@@ -63,12 +63,11 @@ function precessing_nozzle_snapshots_image(; render_field, log_path, suffix="")
     )
 
     jet = S.EmissionRegion(
-        geometry = S.Geometries.Conical(; axis, φj, z = 1e-3 .. 50.0),
+        geometry = S.Geometries.Conical(; rotation_local_to_lab, φj, z = 1e-3 .. 50.0),
         velocity = S.VelocitySpec(S.Directions.Radial(), S.beta, S.Profiles.Constant(0.995)),
         emission = S.SynchrotronEmission(;
-            ne = S.Profiles.Modified(S.Profiles.Axial(S.PowerLaw(-2; val0=1.0, s0=1.0)), nozzle),
             B = S.BFieldSpec(S.Profiles.Axial(S.PowerLaw(-1; val0=1.0, s0=1.0)), S.Directions.Scalar(), b -> S.FullyTangled(b)),
-            electrons = S.IsotropicPowerLawElectrons(; p=2.3, Cj=1, Ca=1),
+            electrons = S.Profiles.Modified(S.Profiles.Axial(S.PowerLaw(-2; val0=1.0, s0=1.0)), nozzle) => S.ScalingLawElectrons(; p=2.3, Cj=1, Ca=1),
         ),
     ) |> S.prepare_for_computations
 

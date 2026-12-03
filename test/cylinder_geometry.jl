@@ -2,12 +2,12 @@
 	import Synchray as S
 	using Accessors
 
-	axis = SVector(0, 0, 1)
+	rotation_local_to_lab = RotY(0.0)
 	radius = 0.5
 	z = 1.0 .. 5.0
 
-	geom = S.Geometries.Cylindrical(; axis, radius, z)
-	@test S.geometry_axis(geom) == axis
+	geom = S.Geometries.Cylindrical(; rotation_local_to_lab, radius, z)
+	@test S.geometry_axis(geom) ≈ SVector(0, 0, 1)
 
 	x4_on_axis = S.FourPosition(0, 0, 0, 2.0)
 	coords = S.natural_coords(geom, x4_on_axis)
@@ -40,18 +40,12 @@
 	ray = S.RayZ(; x0=S.FourPosition(0, 0, 0, 0), k=2, nz=1024)
 	@test S.z_interval(geom, ray) == z
 
-	@test S.prepare_for_computations(geom) === geom
+	geom_prepared = S.prepare_for_computations(geom)
+	@test geom_prepared.rotation_local_to_lab isa S.RotMatrix3{Float64}
+	@test (geom_prepared.radius, geom_prepared.z) === (radius, z)
 
-	new_axis = normalize(SVector(1, 0, 1))
-	geom_new = @set S.geometry_axis(geom) = new_axis
-	@test S.geometry_axis(geom_new) ≈ new_axis
-	@test S.geometry_axis(geom) == axis  # original unchanged
-	@test geom_new.radius == radius  # preserved
-	@test geom_new.z == z  # preserved
-
-	R = S.rotation_local_to_lab(geom)
-	@test size(R) == (3, 3)
-	@test det(R) ≈ 1
+	geom_new = @set geom.rotation_local_to_lab = RotY(π/4)
+	@test S.geometry_axis(geom_new) ≈ SVector(1, 0, 1) / √2
 end
 
 
@@ -61,10 +55,10 @@ end
 	ray_at(x, y; ν=1.0) = S.RayZ(; x0=S.FourPosition(0.0, x, y, 0.0), k=ν, nz=16)
 
 	@testset "axis = ẑ (easy hardcode)" begin
-		axis = SVector(0.0, 0.0, 1.0)
+		rotation_local_to_lab = RotY(0.0)
 		R = 1.0
 		z = 1.0..5.0
-		geom = S.Geometries.Cylindrical(; axis, radius=R, z)
+		geom = S.Geometries.Cylindrical(; rotation_local_to_lab, radius=R, z)
 
 		# On-axis: interval is exactly the truncation
 		@test S.z_interval(geom, ray_at(0.0, 0.0)) == z
@@ -91,23 +85,21 @@ end
 
 		# Small tilt: z-axis is inside the cylinder (perpendicular distance = 0)
 		θ_in = 0.05
-		axis_in = SVector(sin(θ_in), 0.0, cos(θ_in))
-		geom_in = S.Geometries.Cylindrical(; axis=axis_in, radius=R, z)
+		geom_in = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(θ_in), radius=R, z)
 		expected_in = (minimum(z) / cos(θ_in)) .. (maximum(z) / cos(θ_in))
 		@test S.z_interval(geom_in, ray_at(0.0, 0.0)) ≈ expected_in
 
 		# Axis perpendicular to z: axis=x̂, z-ray at origin has axial coord x=0,
 		# which is outside z=2..6 → miss
-		axis_perp = SVector(1.0, 0.0, 0.0)
-		geom_perp = S.Geometries.Cylindrical(; axis=axis_perp, radius=R, z)
+		geom_perp = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(π/2), radius=R, z)
 		@test S.z_interval(geom_perp, ray_at(0.0, 0.0)) |> isempty
 	end
 
 	@testset "axis ⟂ ray direction (axis = x̂)" begin
-		axis = SVector(1.0, 0.0, 0.0)
+		rotation_local_to_lab = RotY(π/2)
 		R = 0.5
 		z = 1.0..3.0
-		geom = S.Geometries.Cylindrical(; axis, radius=R, z)
+		geom = S.Geometries.Cylindrical(; rotation_local_to_lab, radius=R, z)
 
 		# Z-ray at (x=2, y=0): axial coord = x = 2 ∈ [1,3].
 		# r0_perp = (0, 0, 0), n̂_perp = (0, 0, 1).
@@ -126,11 +118,22 @@ end
 		@test S.z_interval(geom, ray_at(2.0, 0.3)) ≈ (-0.4) .. 0.4
 	end
 
+	@testset "negative z" begin
+		geom = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(0.0), radius=1.0, z=-5.0 .. 5.0)
+		@test S.z_interval(geom, ray_at(0.5, 0.0)) == -5.0 .. 5.0
+		@test S.z_interval(geom, ray_at(1.1, 0.0)) |> isempty
+
+		# axis = x̂, entirely at negative axial coordinate
+		geom_perp = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(π/2), radius=0.5, z=-3.0 .. -1.0)
+		@test S.z_interval(geom_perp, ray_at(-2.0, 0.3)) ≈ (-0.4) .. 0.4
+		@test S.z_interval(geom_perp, ray_at(2.0, 0.0)) |> isempty
+	end
+
 	@testset "key difference from cone: z-independence" begin
-		axis = SVector(0.0, 0.0, 1.0)
+		rotation_local_to_lab = RotY(0.0)
 		R = 1.0
 		z = 1.0..10.0
-		geom = S.Geometries.Cylindrical(; axis, radius=R, z)
+		geom = S.Geometries.Cylindrical(; rotation_local_to_lab, radius=R, z)
 
 		# For a cylinder, any Z-ray within radius hits the full z range,
 		# regardless of where we are. This is unlike a cone where the
@@ -156,7 +159,7 @@ end
 	@testset "Horizontal ray through Z-cylinder" begin
 		R = 1.0
 		z = 1.0 .. 5.0
-		geom = S.Geometries.Cylindrical(; axis=SVector(0.0, 0.0, 1.0), radius=R, z)
+		geom = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(0.0), radius=R, z)
 
 		# Horizontal ray (along X) at height z_mid: chord = 2R
 		z_mid = 3.0
@@ -183,7 +186,7 @@ end
 	@testset "Tilted ray through Z-cylinder" begin
 		R = 1.0
 		z = 1.0 .. 5.0
-		geom = S.Geometries.Cylindrical(; axis=SVector(0.0, 0.0, 1.0), radius=R, z)
+		geom = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(0.0), radius=R, z)
 
 		# Ray from origin along axis: full z range
 		@test S.z_interval(geom, arb_ray(SA[0,0,0], SA[0,0,1])) ≈ z
@@ -206,13 +209,12 @@ end
 		θ = 0.05
 
 		# Case 1: tilted cylinder, Z-ray from origin
-		axis_tilted = SVector(sin(θ), 0.0, cos(θ))
-		geom_tilted = S.Geometries.Cylindrical(; axis=axis_tilted, radius=R, z)
+		geom_tilted = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(θ), radius=R, z)
 		z_ray = S.RayZ(; x0=S.FourPosition(0.0, 0.0, 0.0, 0.0), k=1.0, nz=16)
 		seg1 = S.z_interval(geom_tilted, z_ray)
 
 		# Case 2: Z-cylinder, tilted ray from origin
-		geom_z = S.Geometries.Cylindrical(; axis=SVector(0.0, 0.0, 1.0), radius=R, z)
+		geom_z = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(0.0), radius=R, z)
 		n̂_tilted = SVector(sin(θ), 0.0, cos(θ))
 		seg2 = S.z_interval(geom_z, arb_ray(SA[0,0,0], n̂_tilted))
 
@@ -227,13 +229,13 @@ end
 		z = 1.0 .. 5.0
 		z_mid = 3.0
 
-		geom_cyl = S.Geometries.Cylindrical(; axis=SVector(0.0, 0.0, 1.0), radius=R, z)
+		geom_cyl = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(0.0), radius=R, z)
 		zi_cyl = S.z_interval(geom_cyl, arb_ray(SA[0,0,z_mid], SA[1,0,0]))
 		@test zi_cyl ≈ (-R) .. R
 
 		# Cone with tan(φj) = R/z_mid → same radius at z_mid
 		φj = atan(R / z_mid)
-		geom_cone = S.Geometries.Conical(; axis=SVector(0.0, 0.0, 1.0), φj, z)
+		geom_cone = S.Geometries.Conical(; rotation_local_to_lab=RotY(0.0), φj, z)
 		zi_cone = S.z_interval(geom_cone, arb_ray(SA[0,0,z_mid], SA[1,0,0]))
 		@test zi_cone ≈ (-R) .. R
 		@test zi_cyl ≈ zi_cone
@@ -244,37 +246,16 @@ end
 @testitem "Cylindrical coordinate transformations" begin
 	import Synchray as S
 
-	axis = normalize(SVector(1, 0, 1))
-	geom = S.Geometries.Cylindrical(; axis, radius=0.5, z=1.0 .. 5.0)
-
-	R = S.rotation_local_to_lab(geom)
-	@test size(R) == (3, 3)
-	@test det(R) ≈ 1  # proper rotation
-
+	geom = S.Geometries.Cylindrical(; rotation_local_to_lab=RotY(π/4), radius=0.5, z=1.0 .. 5.0)
 	r_lab = SVector(1.0, 2.0, 3.0)
-	r_local = S.rotate_lab_to_local(geom, r_lab)
-	r_back = S.rotate_local_to_lab(geom, r_local)
-	@test r_back ≈ r_lab
+	@test S.rotate_lab_to_local(geom, r_lab) ≈ SVector(1 - 3, 2√2, 1 + 3) / √2
+	@test S.rotate_local_to_lab(geom, S.rotate_lab_to_local(geom, r_lab)) ≈ r_lab
 
-	# Axis-aligned geometry: local z = lab z
-	geom_z = S.Geometries.Cylindrical(; axis=SVector(0, 0, 1), radius=1.0, z=1.0 .. 5.0)
-	R_z = S.rotation_local_to_lab(geom_z)
-	@test R_z[:, 3] ≈ SVector(0, 0, 1)
-
-	# Arbitrary axis roundtrip
-	axis_arb = normalize(SVector(0.2, -0.7, 0.4))
-	geom_arb = S.Geometries.Cylindrical(; axis=axis_arb, radius=0.3, z=1.0 .. 5.0)
+	# composed rotation: local z is the axial component, natural coords agree with the local frame
+	geom_arb = S.Geometries.Cylindrical(; rotation_local_to_lab=RotZ(0.7) * RotY(1.1) * RotX(-0.3), radius=0.3, z=1.0 .. 5.0)
 	r_arb = SVector(1.1, -0.3, 2.7)
 	r_local_arb = S.rotate_lab_to_local(geom_arb, r_arb)
-	r_back_arb = S.rotate_local_to_lab(geom_arb, r_local_arb)
-	@test r_back_arb ≈ r_arb
-	@test r_local_arb[3] ≈ dot(r_arb, axis_arb)  # local z = axial component
-
-	# Rotation matrices should match between Conical and Cylindrical for the same axis
-	@testset for θ in [0, 0.1, π/2, deg2rad(175)]
-		axis_y = normalize(SVector(sin(θ), 0, cos(θ)))
-		geom_cyl = S.Geometries.Cylindrical(; axis=axis_y, radius=1.0, z=1.0 .. 5.0)
-		geom_con = S.Geometries.Conical(; axis=axis_y, φj=0.1, z=1.0 .. 5.0)
-		@test S.rotation_local_to_lab(geom_cyl) ≈ S.rotation_local_to_lab(geom_con)
-	end
+	@test S.rotate_local_to_lab(geom_arb, r_local_arb) ≈ r_arb
+	@test r_local_arb[3] ≈ S.natural_coords(geom_arb, S.FourPosition(0.0, r_arb)).z
+	@test hypot(r_local_arb[1], r_local_arb[2]) ≈ S.natural_coords(geom_arb, S.FourPosition(0.0, r_arb)).ρ
 end

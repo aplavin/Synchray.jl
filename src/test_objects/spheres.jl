@@ -6,7 +6,8 @@ _sphere_z_interval(center_xyz, radius, ray::Ray) = begin
 	s_c = dot(Δ, n̂)
 	b2 = dot(Δ, Δ) - s_c^2
 	r2 = radius^2
-	ds = b2 > r2 ? -eps(float(s_c)) : √(r2 - b2)
+	b2 > r2 && return _empty_interval(s_c)
+	ds = √(r2 - b2)
 	return (s_c - ds) .. (s_c + ds)
 end
 
@@ -18,12 +19,13 @@ end
 	αν::FA   # comoving absorption α_ν (constant)
 end
 
+is_time_independent(::UniformSphere) = true
 z_interval(obj::UniformSphere, ray::Ray) =
 	_sphere_z_interval(@swiz(obj.center.xyz), obj.radius, ray)
 
 four_velocity(obj::UniformSphere, x4) = obj.u0
 
-emissivity_absorption(obj::UniformSphere, x4, k′) = (obj.jν, obj.αν)
+coefficients(K, obj::UniformSphere, x4, k′) = with_axis(K, UnpolarizedCoefficients(frequency(k′) * obj.jν, frequency(k′) * obj.αν), nothing)
 
 
 
@@ -47,6 +49,11 @@ _spatial_in_rest(u, v) = begin
 	return xyz + f * β
 end
 
+# Rest-frame spatial offset of `x4` from the inertial worldline through `x0` with 4-velocity `u`.
+_rest_offset(u, x0, x4) = let Δ = x4 - x0
+	_spatial_in_rest(u, Δ + minkowski_dot(Δ, u) * u)
+end
+
 """
 Worldtube of a rigid axis-aligned ellipsoid with rest-frame semi-axes `sizes`, whose center
 event `x_c0` moves with constant 4-velocity `u`. Returns the ray-parameter interval where the
@@ -54,16 +61,9 @@ ray `x(s) = ray.x0 + s·direction4(ray)` is inside (`(Δx/sx)² + (Δy/sy)² + (
 comoving frame). `sizes == SVector(R,R,R)` recovers the moving sphere.
 """
 _ellipsoid_worldtube_interval(u::FourVelocity, x_c0::FourPosition, sizes::SVector{3}, ray::Ray) = begin
-	Δ0 = ray.x0 - x_c0
 	kdir = direction4(ray)
-
-	a = minkowski_dot(u, kdir)
-	b = minkowski_dot(u, Δ0)
-	P0 = Δ0 + u * b
-	P1 = kdir + u * a
-
-	p0 = _spatial_in_rest(u, P0)
-	p1 = _spatial_in_rest(u, P1)
+	p0 = _rest_offset(u, x_c0, ray.x0)
+	p1 = _spatial_in_rest(u, kdir + minkowski_dot(kdir, u) * u)
 
 	s² = sizes .^ 2
 	A = sum(p1 .^ 2 ./ s²)
@@ -71,10 +71,7 @@ _ellipsoid_worldtube_interval(u::FourVelocity, x_c0::FourPosition, sizes::SVecto
 	C = sum(p0 .^ 2 ./ s²) - one(A)
 	D = B^2 - 4 * A * C
 
-	if !(D > 0) || iszero(A)
-		s0 = zero(A)
-		return s0 .. (s0 - eps(oneunit(s0)))
-	end
+	(!(D > 0) || iszero(A)) && return _empty_interval(A)
 
 	sD = √(D)
 	s1 = (-B - sD) / (2 * A)
@@ -86,31 +83,29 @@ z_interval(obj::MovingUniformEllipsoid, ray::Ray) =
 	_ellipsoid_worldtube_interval(obj.u0, obj.center, obj.sizes, ray)
 
 four_velocity(obj::MovingUniformEllipsoid, x4) = obj.u0
-emissivity_absorption(obj::MovingUniformEllipsoid, x4, k′) = (obj.jν, obj.αν)
+coefficients(K, obj::MovingUniformEllipsoid, x4, k′) = with_axis(K, UnpolarizedCoefficients(frequency(k′) * obj.jν, frequency(k′) * obj.αν), nothing)
 
 
-@kwdef struct UniformSynchrotronSphere{TC,TR,TU,Tne,TB,TM} <: AbstractMedium
+# `electrons`: populations as in `SynchrotronEmission`, `ne => model`, their profiles evaluated with `geom = nothing`
+struct UniformSynchrotronSphere{TC,TR,TU,TB,Te} <: AbstractMedium
 	center::TC
 	radius::TR
 	u0::TU
-	ne0::Tne
 	B0::TB
-	electrons::TM
+	electrons::Te
+	UniformSynchrotronSphere(center, radius, u0, B0, electrons) = let pops = _populations(electrons)
+		new{typeof(center), typeof(radius), typeof(u0), typeof(B0), typeof(pops)}(center, radius, u0, B0, pops)
+	end
 end
+UniformSynchrotronSphere(; center, radius, u0, B0, electrons) = UniformSynchrotronSphere(center, radius, u0, B0, electrons)
 
+is_time_independent(obj::UniformSynchrotronSphere) = unrolled_all(is_time_independent, _as_tuple(obj.electrons))
 z_interval(obj::UniformSynchrotronSphere, ray::Ray) =
 	_sphere_z_interval(@swiz(obj.center.xyz), obj.radius, ray)
 
 four_velocity(obj::UniformSynchrotronSphere, x4) = obj.u0
 
-electron_density(obj::UniformSynchrotronSphere, x4) = obj.ne0
-magnetic_field(obj::UniformSynchrotronSphere{<:Any,<:Any,<:Any,<:Any,<:Number}, x4) = FullyTangled(obj.B0)
-magnetic_field(obj::UniformSynchrotronSphere{<:Any,<:Any,<:Any,<:Any,<:SVector{3}}, x4) = obj.B0
-emissivity_absorption(obj::UniformSynchrotronSphere, x4, k′) =
-	_synchrotron_coeffs(obj.electrons, obj.ne0, magnetic_field(obj, x4), k′)
-emissivity_absorption_polarized(obj::UniformSynchrotronSphere, x4, k′) = begin
-	field = magnetic_field(obj, x4)
-	(jI, αI) = _synchrotron_coeffs(obj.electrons, obj.ne0, field, k′)
-	(j, α) = _emissivity_absorption_polarized_field(obj.electrons, jI, αI, field, k′)
-	return (j, α, field)
-end
+electron_density(obj::UniformSynchrotronSphere, x4) = _total_density(obj.electrons, nothing, x4)
+magnetic_field(obj::UniformSynchrotronSphere{<:Any,<:Any,<:Any,<:Number}, x4) = FullyTangled(obj.B0)
+magnetic_field(obj::UniformSynchrotronSphere{<:Any,<:Any,<:Any,<:SVector{3}}, x4) = obj.B0
+coefficients(K, obj::UniformSynchrotronSphere, x4, k′) = synchrotron_coefficients(K, _populations_at(obj.electrons, nothing, x4), magnetic_field(obj, x4), k′)

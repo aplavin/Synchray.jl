@@ -36,6 +36,14 @@ Field direction radially outward from the origin.
 struct Radial <: AbstractDirection end
 
 """
+    Streamline <: AbstractDirection
+
+Along the geometry's surfaces of constant `η = ρ / R(z)`, for an envelope `R ∝ z^a`: in the meridional plane,
+away from the apex, `∝ a·ρ ρ̂ + z ẑ`. The streamlines of a self-similar `Parabolic` jet; `Radial` for `Conical` (`a = 1`).
+"""
+struct Streamline <: AbstractDirection end
+
+"""
     Toroidal <: AbstractDirection
 
 Field direction perpendicular to both the axis and radial direction.
@@ -80,6 +88,9 @@ For vector directions, returns a unit 3-vector derived from the geometry at posi
 """
 function field_direction end
 
+@inline is_time_independent(::Union{Directions.Scalar, Directions.Axial, Directions.Radial, Directions.Streamline,
+    Directions.Toroidal, Directions.HelicalAT, Directions.HelicalRT}) = true
+
 @inline field_direction(::Directions.Scalar, geom, x4) = 1
 
 @inline field_direction(::Directions.Axial, geom, x4) = geometry_axis(geom)
@@ -90,19 +101,28 @@ function field_direction end
     return iszero(r_norm) ? zero(r) : r / r_norm
 end
 
+# dρ/dz = a·ρ/z along ρ = η·R(z)
+@inline field_direction(::Directions.Streamline, geom, x4) = begin
+    axis = geometry_axis(geom)
+    (; z, r_perp) = _cylindrical_coords(axis, x4)
+    v = _envelope_exponent(geom) * r_perp + z * axis
+    v_norm = norm(v)
+    return iszero(v_norm) ? zero(v) : v / v_norm
+end
+
 @inline field_direction(::Directions.Toroidal, geom, x4) = begin
     axis = geometry_axis(geom)
-    (; r_perp, ρ) = _cylindrical_coords(rotation_local_to_lab(geom), x4)
+    (; r_perp, ρ) = _cylindrical_coords(axis, x4)
 
     return iszero(ρ) ? zero(axis) : cross(axis, r_perp / ρ)
 end
 
-prepare_for_computations(h::Directions.HelicalAT) = @modify(Geometries.AngleTrigCached_fromangle, h.ψ)
-prepare_for_computations(h::Directions.HelicalRT) = @modify(Geometries.AngleTrigCached_fromangle, h.ψ)
+prepare_own_fields(h::Directions.HelicalAT) = @modify(Geometries.AngleTrigCached_fromangle, h.ψ)
+prepare_own_fields(h::Directions.HelicalRT) = @modify(Geometries.AngleTrigCached_fromangle, h.ψ)
 
 @inline field_direction(h::Directions.HelicalAT, geom, x4) = begin
     axis = geometry_axis(geom)
-    (; r_perp, ρ) = _cylindrical_coords(rotation_local_to_lab(geom), x4)
+    (; r_perp, ρ) = _cylindrical_coords(axis, x4)
 
     e_phi = iszero(ρ) ? zero(axis) : cross(axis, r_perp / ρ)
 
@@ -115,7 +135,7 @@ end
     axis = geometry_axis(geom)
     r = @swiz x4.xyz
     r_norm = norm(r)
-    (; r_perp, ρ) = _cylindrical_coords(rotation_local_to_lab(geom), x4)
+    (; r_perp, ρ) = _cylindrical_coords(axis, x4)
 
     # Radial: from origin (same as Directions.Radial)
     e_r = iszero(r_norm) ? zero(r) : r / r_norm

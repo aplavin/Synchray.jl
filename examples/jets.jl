@@ -5,17 +5,15 @@ function bk_jet_image(; render_field, log_path, suffix="", is_cpu=true)
     log_section!(log_path, "bk_jet_image")
 
     φj = 4u"°"
-    axis_for_viewing_angle(θ) = SVector(sin(θ), 0.0, cos(θ))
 
     jet0 = S.EmissionRegion(
-        geometry = Geometries.Conical(; axis=SVector(1, 0, 0), φj, z=1e-3 .. 50),
+        geometry = Geometries.Conical(; rotation_local_to_lab=RotY(0.0), φj, z=1e-3 .. 50),
         velocity = S.VelocitySpec(Directions.Radial(), S.gamma, Profiles.Transverse(Profiles.LinearInterp(((0.3, 10.0), (0.8, 8.0))))),
         emission = S.SynchrotronEmission(
-            ne = Profiles.Axial(S.PowerLaw(-2; val0=1.0, s0=1.0)),
             B = S.BFieldSpec(Profiles.Axial(S.PowerLaw(-1; val0=1.0, s0=1.0)), Directions.Scalar(), b->S.FullyTangled(b)),
-            electrons = S.IsotropicPowerLawElectrons(; p=2.3, Cj=1.0, Ca=0.1),
+            electrons = Profiles.Axial(S.PowerLaw(-2; val0=1.0, s0=1.0)) => S.ScalingLawElectrons(; p=2.3, Cj=1.0, Ca=0.1),
         ),
-    ) |> S.prepare_for_computations
+    )
 
     views = (
         (name="inside cone", θ=0.5 * φj),
@@ -33,7 +31,7 @@ function bk_jet_image(; render_field, log_path, suffix="", is_cpu=true)
     for (I, (v, what)) in pairs(collect(Iterators.product(views, whats)))
         pos = fig[Tuple(I)...]
         Axis(pos[1,1]; title="$(v.name), $(what.what|>typeof|>nameof) (θ=$(v.θ))", aspect=DataAspect(), width=300, height=300)
-        jet = @set S.geometry_axis(jet0) = axis_for_viewing_angle(v.θ)
+        jet = S.prepare_for_computations(@set jet0.geometry.rotation_local_to_lab = RotY(v.θ))
         img = render_field(jet; extent=3, ν=1, what.what)
         plt = heatmap!(img; what.kwargs(maximum(img))...)
         Colorbar(pos[1,2], plt; tickformat=EngTicks(:symbol))
@@ -47,11 +45,11 @@ function bk_jet_image(; render_field, log_path, suffix="", is_cpu=true)
     if is_cpu
         for adaptive_supersampling in (false, 4)
             fig = Figure()
-            jet0 = @set jet0.emission.electrons.Ca_ordered = 9/jet0.emission.electrons.sinavg_a
+            jet0 = @set jet0.emission.electrons.model = S.ScalingLawElectrons(; p=2.3, Cj=1.0, Ca=9.0)
             for (I, (v, what)) in pairs(collect(Iterators.product(views, whats)))
                 pos = fig[Tuple(I)...]
                 Axis(pos[1,1]; title="$(v.name), $(what.what|>typeof|>nameof) (θ=$(v.θ))", aspect=DataAspect(), width=300, height=300)
-                jet = @set S.geometry_axis(jet0) = axis_for_viewing_angle(v.θ)
+                jet = S.prepare_for_computations(@set jet0.geometry.rotation_local_to_lab = RotY(v.θ))
                 img = render_field(jet; extent=3, ν=1, what.what, adaptive_supersampling)
                 plt = heatmap!(img; what.kwargs(maximum(img))...)
                 Colorbar(pos[1,2], plt; tickformat=EngTicks(:symbol))
@@ -69,7 +67,7 @@ function bk_jet_thick_options_image(; render_field, log_path, suffix="")
 
     φj = 2u"°"
     θ = 7u"°"
-    axis = SVector(sin(θ), 0, cos(θ))
+    rotation_local_to_lab = RotY(θ)
 
     Bscale = Profiles.Axial(S.PowerLaw(-1; val0=1, s0=1))
     Bconfigs = (
@@ -78,13 +76,13 @@ function bk_jet_thick_options_image(; render_field, log_path, suffix="")
         (name="toroidal", B=S.BFieldSpec(Bscale, Directions.Toroidal(), identity)),
         (name="helical ψ=5°", B=S.BFieldSpec(Bscale, Directions.HelicalAT(5u"°"), identity)),
         (name="helical ψ=85°", B=S.BFieldSpec(Bscale, Directions.HelicalAT(85u"°"), identity)),
-        (name="mixture κ=1", B=S.BFieldSpec(Bscale, Directions.Axial(), b -> S.TangledOrderedMixture(b; kappa=1))),
+        (name="mixture f=1/2", B=S.BFieldSpec(Bscale, Directions.Axial(), b -> S.TangledOrderedMixture(b; ordered_fraction=one(eltype(b)) / 2))),
     )
 
     models = (
-        (name="isotropic", electrons=S.IsotropicPowerLawElectrons(; p=2.3, Cj=1, Ca=0.1)),
-        (name="aniso η=1/100", electrons=S.AnisotropicPowerLawElectrons(; p=2.3, η=0.01, Cj=1, Ca=0.1)),
-        (name="aniso η=100", electrons=S.AnisotropicPowerLawElectrons(; p=2.3, η=100, Cj=1, Ca=0.1)),
+        (name="isotropic", electrons=S.ScalingLawElectrons(; p=2.3, Cj=1, Ca=9)),
+        (name="aniso η=1/100", electrons=S.ScalingLawElectrons(; p=2.3, pitch=S.AnisotropicPitch(0.01), Cj=1, Ca=9)),
+        (name="aniso η=100", electrons=S.ScalingLawElectrons(; p=2.3, pitch=S.AnisotropicPitch(100), Cj=1, Ca=9)),
     )
 
     fig = Figure()
@@ -92,24 +90,14 @@ function bk_jet_thick_options_image(; render_field, log_path, suffix="")
         pos = fig[r, c]
         Axis(pos[1, 1]; title="$(m.name), $(bc.name)", aspect=DataAspect(), width=300, height=300)
 
-        unsupported = m.electrons isa S.AnisotropicPowerLawElectrons && bc.B.wrap !== identity
-        if unsupported
-            hidespines!()
-            hidedecorations!()
-            Label(pos[1, 1], "unsupported"; tellwidth=false, tellheight=false)
-            continue
-        end
-
         jet0 = S.EmissionRegion(;
-            geometry = Geometries.Conical(; axis, φj, z=1e-3 .. 50),
+            geometry = Geometries.Conical(; rotation_local_to_lab, φj, z=1e-3 .. 50),
             velocity = S.VelocitySpec(Directions.Radial(), S.beta, Profiles.Constant(0.995)),
             emission = S.SynchrotronEmission(;
-                ne = Profiles.Axial(S.PowerLaw(-2; val0=1, s0=1)),
                 bc.B,
-                m.electrons,
+                electrons = Profiles.Axial(S.PowerLaw(-2; val0=1, s0=1)) => m.electrons,
             ),
         ) |> S.prepare_for_computations
-        jet0 = @set jet0.emission.electrons.Ca_ordered = 9 / jet0.emission.electrons.sinavg_a
 
         img = render_field(jet0; extent=3, ν=1, what=S.Intensity())
         plt = heatmap!(img; colormap=:magma, colorscale=SymLog(1e-4 * maximum(img)))

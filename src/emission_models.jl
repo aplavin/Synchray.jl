@@ -12,10 +12,11 @@ Frequency-independent emission model with fixed source function and absorption c
     α::Ta
 end
 
-@inline function emissivity_absorption(em::FixedEmission, geom, x4, k′)
-    α_val = em.α
-    j_val = α_val * em.S
-    return (j_val, α_val)
+@inline is_time_independent(::FixedEmission) = true
+
+# no preferred direction: unpolarized for any request
+@inline coefficients(K, em::FixedEmission, geom, x4, k′) = let να = frequency(k′) * em.α
+    with_axis(K, UnpolarizedCoefficients(να * em.S, να), nothing)
 end
 
 
@@ -47,14 +48,15 @@ so that optically thick objects remain colored via Kirchhoff's law:
     σ::Tσ
 end
 
-@inline function emissivity_absorption(em::PeakedEmission, geom, x4, k′)
+@inline is_time_independent(em::PeakedEmission) = is_time_independent(em.S) && is_time_independent(em.α)
+
+# no preferred direction: unpolarized for any request
+@inline function coefficients(K, em::PeakedEmission, geom, x4, k′)
     ν = frequency(k′)
     r = ν / em.ν₀
     x = (r - inv(r)) / 2
     spectral = inv(1 + (x / em.σ)^2)
-    α_val = em.α(geom, x4)
-    j_val = α_val * em.S(geom, x4) * spectral
-    return (j_val, α_val)
+    να = ν * em.α(geom, x4)
+    return with_axis(K, UnpolarizedCoefficients(να * em.S(geom, x4) * spectral, να), nothing)
 end
 
-@unstable prepare_for_computations(em::PeakedEmission) = modify(prepare_for_computations, em, @o _.S _.α)

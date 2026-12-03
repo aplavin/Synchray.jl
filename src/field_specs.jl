@@ -16,13 +16,37 @@ When used in `SynchrotronEmission`, the resulting field is interpreted as the
 B = BFieldSpec(
     Profiles.Axial(s -> s^-1),
     Directions.HelicalAT(π/4),
-    b -> TangledOrderedMixture(b; kappa=5)
+    b -> TangledOrderedMixture(b; ordered_fraction=0.8)
 )
 ```
 """
 struct BFieldSpec{Tscale,Tdir,Twrap}
     scale::Tscale
     dir::Tdir
+    wrap::Twrap
+end
+
+"""
+    BFieldSum{Tterms, Twrap}
+
+Magnetic field whose vector is a sum of terms, each a strength profile times a direction: `wrap(Σ scale(geom, x4) * dir)`.
+Comoving-frame in `SynchrotronEmission`, as `BFieldSpec`.
+
+# Fields
+- `terms::Tterms`: Tuple of `scale => dir` pairs, each as the `scale` and `dir` of `BFieldSpec`
+- `wrap::Twrap`: Function that wraps the summed field vector into `AbstractMagneticField` type
+
+# Example
+```julia
+# poloidal ∝ z⁻² plus toroidal ∝ z⁻¹: the pitch angle grows outward
+B = BFieldSum((
+    Profiles.Axial(PowerLaw(-2; val0=1e-3, s0=1.0)) => Directions.Axial(),
+    Profiles.Axial(PowerLaw(-1; val0=2e-4, s0=1.0)) => Directions.Toroidal(),
+), b -> b)
+```
+"""
+struct BFieldSum{Tterms<:Tuple,Twrap}
+    terms::Tterms
     wrap::Twrap
 end
 
@@ -87,19 +111,18 @@ Base.:(+)(v1::CombinedVelocity, v2::VelocitySpec) = CombinedVelocity(v1, v2)
 Base.:(+)(v1::CombinedVelocity, v2::CombinedVelocity) = CombinedVelocity(v1, v2)
 
 
-# Time-independence trait: AND of components.
+# Time-independence trait: AND of components. `wrap` only sees the field vector.
 @inline is_time_independent(b::BFieldSpec) =
-    is_time_independent(b.scale) && is_time_independent(b.dir) && is_time_independent(b.wrap)
+    is_time_independent(b.scale) && is_time_independent(b.dir)
+@inline is_time_independent(b::BFieldSum) =
+    unrolled_all(((scale, dir),) -> is_time_independent(scale) && is_time_independent(dir), b.terms)
 @inline is_time_independent(v::VelocitySpec) =
     is_time_independent(v.dir) && is_time_independent(v.scale)
 @inline is_time_independent(v::CombinedVelocity) =
     is_time_independent(v.v1) && is_time_independent(v.v2)
 
 @unstable begin
-prepare_for_computations(bspec::BFieldSpec) = modify(prepare_for_computations, bspec, @o _.dir _.scale _.wrap)
-prepare_for_computations(vspec::VelocitySpec) = modify(prepare_for_computations, vspec, @o _.dir _.kind _.scale)
-prepare_for_computations(vel::CombinedVelocity) = CombinedVelocity(prepare_for_computations(vel.v1), prepare_for_computations(vel.v2))
-ustrip(bspec::BFieldSpec) = @modify(s -> ustrip(s; valu=UCTX.B0), bspec.scale)
-ustrip(vspec::VelocitySpec) = @modify(s -> ustrip(s; valu=1), vspec.scale)
-ustrip(vel::CombinedVelocity) = CombinedVelocity(ustrip(vel.v1), ustrip(vel.v2))
+to_code_units_own_fields(bspec::BFieldSpec) = @modify(s -> _profile_to_code_units(s; valu=UCTX.B0), bspec.scale)
+to_code_units_own_fields(bsum::BFieldSum) = @modify(s -> _profile_to_code_units(s; valu=UCTX.B0), bsum.terms |> Elements() |> _.first)
+to_code_units_own_fields(vspec::VelocitySpec) = @modify(s -> _profile_to_code_units(s; valu=1), vspec.scale)
 end

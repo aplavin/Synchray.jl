@@ -1,34 +1,30 @@
 """
-    BrokenPowerLaw
+    BrokenPowerLaw(inner_type; p_low, p_high, γ_break, γmin, γmax=Inf, pitch=IsotropicPitch(), kwargs...)
 
-Broken power-law electron distribution wrapper.
+Electrons with a broken power-law distribution, continuous at γ_b:
 
-Wraps a single inner electron model (isotropic, anisotropic, or pitchy) for the
-low-frequency segment (p₁), and stores only the spectral index p₂ for the
-high-frequency segment. The spectrum is continuous at the break by construction:
-below ν_break the inner model is evaluated directly, above ν_break the emissivity
-and absorption are scaled from their junction values with the p₂ spectral slopes.
+    N(γ) = K (γ/γ_b)^(-p_low)     γmin ≤ γ < γ_b
+         = K (γ/γ_b)^(-p_high)    γ_b ≤ γ ≤ γmax
 
-The electron distribution is:
+with K set by the density n_e of its population in `SynchrotronEmission`. `inner_type` (`PowerLawElectrons` or
+`ScalingLawElectrons`, with its `kwargs`) gives the power-law coefficients.
+`pitch`: [`IsotropicPitch`](@ref) or [`SinPowerPitch`](@ref), whose φ(θ) is independent of p, so one on both sides of the break.
 
-    N(γ) = K × (γ/γ_b)^(-p₁)    γ_min ≤ γ < γ_b
-         = K × (γ/γ_b)^(-p₂)    γ_b ≤ γ ≤ γ_max
-
-with K = n_e / (I₁ + I₂) determined from the total electron density n_e
-(provided by the `ne` profile in `SynchrotronEmission`).
-
-The break frequency is derived from γ_b and the local magnetic field:
-`ν_break = (3e)/(4πm_e c) × B × γ_b²`.
+The spectrum is two power-law spectra joined continuously at the break frequency ν_break = (3e/4πmₑc)·B⊥·γ_b², B⊥ the
+field component perpendicular to the photon: below it the p_low spectrum, above it the p_high power law in B⊥ and ν
+whose constant makes the two meet at ν_break; both with the pitch-angle factor φ(θ). Far above the break,
+the constant differs from the exact synchrotron coefficient for p_high by a factor of order one; the true spectrum is
+smooth across the break. Ordered fields and unpolarized coefficients only. `γ_break` is a profile `(geom, x4) -> γ_b`
+in a medium, a number at a point.
 
 # Usage
 ```julia
-# Isotropic broken power law
-BrokenPowerLaw(IsotropicPowerLawElectrons; p_low=2.0, p_high=3.0,
+BrokenPowerLaw(PowerLawElectrons; γmin=1, p_low=2.0, p_high=3.0,
     γ_break=Profiles.Transverse(η -> 1e3 + 9e3*η))
 
-# Anisotropic broken power law
-BrokenPowerLaw(AnisotropicPowerLawElectrons; p_low=2.0, p_high=3.0, η=0.01,
-    γ_break=1e4)  # constant break
+# electrons concentrated perpendicular to the field, constant break
+BrokenPowerLaw(PowerLawElectrons; γmin=1, p_low=2.0, p_high=3.0, pitch=SinPowerPitch(2.0),
+    γ_break=Profiles.Constant(1e4))
 ```
 """
 struct BrokenPowerLaw{Tinner, Tp, Tγb, Tγ}
@@ -39,23 +35,18 @@ struct BrokenPowerLaw{Tinner, Tp, Tγb, Tγ}
 	γmax::Tγ
 end
 
-function BrokenPowerLaw(inner_type; p_low, p_high, γ_break, γmin=1, γmax=Inf, kwargs...)
+function BrokenPowerLaw(inner_type; p_low, p_high, γ_break, γmin, γmax=Inf, pitch::Union{IsotropicPitch, SinPowerPitch}=IsotropicPitch(), kwargs...)
 	@assert p_low > 1 && p_high > 1
-	inner = inner_type(; p=p_low, γmin=1, γmax=Inf, kwargs...)
-	BrokenPowerLaw(inner, p_high, γ_break, promote(γmin, γmax)...)
+	BrokenPowerLaw(_broken_inner(inner_type, p_low; pitch, kwargs...), p_high, γ_break, promote(γmin, γmax)...)
 end
 
-@unstable function prepare_for_computations(model::BrokenPowerLaw)
-	inner = prepare_for_computations(model.inner)
-	γb = prepare_for_computations(model.γ_break)
-	BrokenPowerLaw(inner, FixedExponent(model.p_high), γb, model.γmin, model.γmax)
-end
-ustrip(model::BrokenPowerLaw) = model
+# The low segment: the inner model normalized on [1, ∞), K_per_ne = p-1, rescaled in `electron_coefficients`.
+_broken_inner(::Type{PowerLawElectrons}, p; kwargs...) = PowerLawElectrons(; p, γmin=1, γmax=Inf, kwargs...)
+_broken_inner(::Type{ScalingLawElectrons}, p; kwargs...) = ScalingLawElectrons(; p, kwargs...)
 
-# Magnetic field strength extraction
-@inline _field_strength(f::FullyTangled) = f.strength
-@inline _field_strength(b::SVector{3}) = norm(b)
-@inline _field_strength(f::TangledOrderedMixture) = norm(f.b)
+@unstable prepare_own_fields(model::BrokenPowerLaw) = @modify(FixedExponent, model.p_high)
+@inline is_time_independent(model::BrokenPowerLaw) = is_time_independent(model.inner) && is_time_independent(model.γ_break)
+@inline model_at(model::BrokenPowerLaw, geom, x4) = @set model.γ_break = model.γ_break(geom, x4)
 
 # K_per_ne for broken power law: n_e = K × (I₁ + I₂), returns 1/(I₁+I₂)
 @inline function _K_per_ne_broken(γ_b, γmin, γmax, p_low_raw, p_high_raw)
@@ -68,37 +59,25 @@ ustrip(model::BrokenPowerLaw) = model
 	return inv(I1 + I2)
 end
 
-# Synchrotron break frequency: ν_c(γ_b) = prefactor × B × γ_b²
-const _NU_BREAK_PREFACTOR = let
-	e  = 4.8032068e-10
-	me = ustrip(u"g", u"me")
-	c  = ustrip(u"cm/s", 1.0u"c")
+# Synchrotron break frequency: ν_break = prefactor × B⊥ × γ_b²
+const _NU_BREAK_PREFACTOR = let (; e, me, c) = _CGS
 	3e / (4π * me * c)
 end
 
-@inline function _synchrotron_coeffs(model::BrokenPowerLaw, n_e, field, k′::FourFrequency, geom, x4)
-	γ_b = model.γ_break(geom, x4)
-	ν = frequency(k′)
-	B = _field_strength(field)
-	ν_break = oftype(ν, _NU_BREAK_PREFACTOR) * B * γ_b^2
-
-	K_broken = _K_per_ne_broken(γ_b, model.γmin, model.γmax, model.inner.p, model.p_high)
-	# Inner model was constructed with γmin=1, γmax=∞ → its K_per_ne = p-1, baked into Cj_ordered.
+# ν_break = νb_per_Bperp·B⊥. Above it: the p_high power law with the inner constants times νb_per_Bperp^((p_high - p_low)/2),
+# equal to the p_low one at ν_break.
+@inline function electron_coefficients(::Unpolarized, model::BrokenPowerLaw{<:Any, <:Any, <:Real}, n_e, f::OrderedFieldView)
+	(; inner, p_high, γ_break) = model
+	K_broken = _K_per_ne_broken(γ_break, model.γmin, model.γmax, inner.p, p_high)
+	# Inner model was constructed with γmin=1, γmax=∞ → its K_per_ne = p-1, baked into Cj, Ca.
 	# Adjust n_e so that inner's (j,α) = c5(p)*(p-1)*n_e_adj*... gives the correct c5(p)*K_eff*n_e*...
-	n_e_adj = n_e * K_broken * γ_b^model.inner.p / (_value(model.inner.p) - 1)
-
-	if ν < ν_break
-		return _synchrotron_coeffs(model.inner, n_e_adj, field, k′)
+	n_e_adj = n_e * K_broken * γ_break^inner.p / (_value(inner.p) - 1)
+	νb_per_Bperp = oftype(f.ν, _NU_BREAK_PREFACTOR) * γ_break^2
+	φ = _pitch_factor(inner.pitch, inner, f)
+	if f.ν < νb_per_Bperp * f.Bperp
+		_power_law(inner, n_e_adj, f.Bperp, f.ν, φ, φ)
 	else
-		# Evaluate the inner (low) model at ν_break to get the continuous junction value,
-		# then scale with p_high spectral index above the break.
-		# j ∝ ν^(-(p-1)/2),  α ∝ ν^(-(p+4)/2)  for power-law synchrotron.
-		k_break = k′ * (ν_break / ν)
-		(j_b, α_b) = _synchrotron_coeffs(model.inner, n_e_adj, field, k_break)
-		ratio = ν / ν_break
-		p_hi = model.p_high
-		j = j_b * ratio ^ -_half(p_hi + StaticNum{-1}())
-		α = α_b * ratio ^ -_half(p_hi + StaticNum{4}())
-		return (j, α)
+		c = νb_per_Bperp^_half(p_high - inner.p)
+		_power_law((; p = p_high, Cj = inner.Cj * c, Ca = inner.Ca * c), n_e_adj, f.Bperp, f.ν, φ, φ)
 	end
 end

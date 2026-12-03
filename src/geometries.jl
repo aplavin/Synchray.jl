@@ -18,7 +18,10 @@ Required interface:
 - `z_interval(geom, ray)` - ray intersection interval
 - `is_inside(geom, x4)` - containment test
 - `natural_coords(geom, x4)` - natural coordinates as NamedTuple
-- `geometry_axis(geom)` - primary axis direction
+
+Oriented geometries also define `rotation_local_to_lab(geom)`, so `r_lab = rotation_local_to_lab(geom) * r_local`.
+The local `ẑ` is the geometry axis (`geometry_axis(geom)`), and azimuths around it are measured
+from the local `x̂` toward `ŷ`.
 """
 abstract type AbstractGeometry end
 
@@ -40,42 +43,20 @@ Base.sincos(x::AngleTrigCached) = (x.sin, x.cos)
 AngleTrigCached_fromangle(φ) = AngleTrigCached(sin(φ), cos(φ), tan(φ))
 
 """
-    Conical{TR, Tφ, Tz}
+    Conical(; rotation_local_to_lab, φj, z)
 
-Conical geometry with rotation matrix, half-opening angle, and axial extent.
+Cone around the local `ẑ` axis with apex at the origin, truncated to `z`.
 
 # Fields
-- `R_local_to_lab::TR`: 3×3 rotation matrix that maps local jet frame to lab frame (columns are local basis vectors in lab frame)
+- `rotation_local_to_lab::TR`: a `Rotation{3}`, e.g. `RotY(θ)`; see `AbstractGeometry`
 - `φj::Tφ`: Half-opening angle
-- `z::Tz`: Axial extent interval (along-axis coordinate range)
-
-# Constructor
-Use `Conical(; axis, φj, z)` where `axis` is a unit vector defining the cone axis.
-The rotation matrix is computed automatically.
-
-# Matrix usage
-- Lab → local: `r_local = R_local_to_lab' * r_lab` (transpose needed)
-- Local → lab: `r_lab = R_local_to_lab * r_local` (direct)
+- `z::Tz`: Axial extent interval (along-axis coordinate range); empty: nothing inside
 """
-struct Conical{TR, Tφ, Tz} <: AbstractGeometry
-	R_local_to_lab::TR
+@kwdef struct Conical{TR<:S.Rotation{3}, Tφ, Tz} <: AbstractGeometry
+	rotation_local_to_lab::TR
 	φj::Tφ
 	z::Tz
-
-	# Inner constructor: validate that R_local_to_lab is a matrix, not a vector
-	# This prevents creating Conical with an axis instead of rotation matrix
-	function Conical(R_local_to_lab::SMatrix{3,3}, φj, z)
-		return new{typeof(R_local_to_lab), typeof(φj), typeof(z)}(R_local_to_lab, φj, z)
-	end
-
-	# Fallback for invalid types (like SVector) - convert axis to rotation matrix
-	function Conical(axis::SVector{3}, φj, z)
-		@assert isapprox(norm(axis), 1; atol=√eps(float(eltype(axis))))
-		R = S._axis_to_rotation(axis)
-		return new{typeof(R), typeof(φj), typeof(z)}(R, φj, z)
-	end
 end
-Conical(; axis::AbstractVector, φj, z) = Conical(axis, φj, z)
 
 
 
@@ -103,12 +84,12 @@ region centered at the origin, with `+ẑ` as the conventional polar axis.
 struct StationaryAtOrigin end
 
 """
-    WorldtubeEllipsoid{TW, TS} <: AbstractGeometry
+    Ellipsoid{TW, TS} <: AbstractGeometry
 
 Ellipsoidal body moving along a worldline. The shape is defined in the rest frame.
 
 # Fields
-- `center::TW`: Worldline of the center of the ellipsoid (e.g., `InertialWorldline`)
+- `center::TW`: Worldline of the center of the ellipsoid (an `InertialWorldline`)
 - `sizes::TS`: Rest-frame semi-axes `SVector{3}` (x, y, z in rest frame)
 """
 @kwdef struct Ellipsoid{TW, TS} <: AbstractGeometry
@@ -117,34 +98,20 @@ Ellipsoidal body moving along a worldline. The shape is defined in the rest fram
 end
 
 """
-    Cylindrical{TR, TRadius, Tz}
+    Cylindrical(; rotation_local_to_lab, radius, z)
 
-Cylindrical geometry with rotation matrix, fixed radius, and axial extent.
+Cylinder around the local `ẑ` axis, truncated to `z`.
 
 # Fields
-- `R_local_to_lab::TR`: 3×3 rotation matrix (local jet frame → lab frame)
+- `rotation_local_to_lab::TR`: a `Rotation{3}`, e.g. `RotY(θ)`; see `AbstractGeometry`
 - `radius::TRadius`: Cylinder radius (constant)
 - `z::Tz`: Axial extent interval
-
-# Constructor
-Use `Cylindrical(; axis, radius, z)` where `axis` is a unit vector.
 """
-struct Cylindrical{TR, TRadius, Tz} <: AbstractGeometry
-	R_local_to_lab::TR
+@kwdef struct Cylindrical{TR<:S.Rotation{3}, TRadius, Tz} <: AbstractGeometry
+	rotation_local_to_lab::TR
 	radius::TRadius
 	z::Tz
-
-	function Cylindrical(R_local_to_lab::SMatrix{3,3}, radius, z)
-		return new{typeof(R_local_to_lab), typeof(radius), typeof(z)}(R_local_to_lab, radius, z)
-	end
-
-	function Cylindrical(axis::SVector{3}, radius, z)
-		@assert isapprox(norm(axis), 1; atol=√eps(float(eltype(axis))))
-		R = S._axis_to_rotation(axis)
-		return new{typeof(R), typeof(radius), typeof(z)}(R, radius, z)
-	end
 end
-Cylindrical(; axis::AbstractVector, radius, z) = Cylindrical(SVector{3}(axis), radius, z)
 
 """
     Ball{TW, TS} <: AbstractGeometry
@@ -163,9 +130,9 @@ Lorentz boost, using Minkowski inner product invariance instead.
 end
 
 """
-    Parabolic{TR, TR_ref, Tz_ref, Ta, Tz} <: AbstractGeometry
+    Parabolic(; rotation_local_to_lab, R_ref, z_ref, a, z)
 
-Generalized power-law envelope geometry: `R(z) = R_ref · (z / z_ref)^a`.
+Generalized power-law envelope around the local `ẑ` axis: `R(z) = R_ref · (z / z_ref)^a`.
 
 Interpolates between cylindrical (`a → 0`), parabolic (`a = 1/2`),
 and conical (`a = 1`) shapes. For self-consistent jet models,
@@ -175,37 +142,27 @@ conservation laws dictate profile scalings that depend on `a`:
 - Density:    `n_e ∝ z^(-2a)` (particle flux conservation, constant Γ)
 
 # Fields
-- `R_local_to_lab::TR`: 3×3 rotation matrix (local jet frame → lab frame)
+- `rotation_local_to_lab::TR`: a `Rotation{3}`, e.g. `RotY(θ)`; see `AbstractGeometry`
 - `R_ref::TR_ref`: Envelope radius at `z = z_ref`
 - `z_ref::Tz_ref`: Reference axial distance
 - `a::Ta`: Shape exponent (must satisfy `0 < a ≤ 1`)
-- `z::Tz`: Axial extent interval
-
-# Constructor
-Use `Parabolic(; axis, R_ref, z_ref, a, z)` where `axis` is a unit vector.
+- `z::Tz`: Axial extent interval; empty: nothing inside
 
 A `Conical` with half-angle `φj` is equivalent to
-`Parabolic(; axis, R_ref = z_ref * tan(φj), z_ref = <any>, a = 1, z)`.
+`Parabolic(; rotation_local_to_lab, R_ref = z_ref * tan(φj), z_ref = <any>, a = 1, z)`.
 """
-struct Parabolic{TR, TR_ref, Tz_ref, Ta, Tz} <: AbstractGeometry
-	R_local_to_lab::TR
+@kwdef struct Parabolic{TR<:S.Rotation{3}, TR_ref, Tz_ref, Ta, Tz} <: AbstractGeometry
+	rotation_local_to_lab::TR
 	R_ref::TR_ref
 	z_ref::Tz_ref
 	a::Ta
 	z::Tz
 
-	function Parabolic(R_local_to_lab::SMatrix{3,3}, R_ref, z_ref, a, z)
+	function Parabolic(rotation_local_to_lab::S.Rotation{3}, R_ref, z_ref, a, z)
 		@assert 0 < S._value(a) ≤ 1 "shape exponent a must satisfy 0 < a ≤ 1, got a=$a"
-		return new{typeof(R_local_to_lab), typeof(R_ref), typeof(z_ref), typeof(a), typeof(z)}(R_local_to_lab, R_ref, z_ref, a, z)
-	end
-
-	function Parabolic(axis::SVector{3}, R_ref, z_ref, a, z)
-		@assert isapprox(norm(axis), 1; atol=√eps(float(eltype(axis))))
-		R = S._axis_to_rotation(axis)
-		return Parabolic(R, R_ref, z_ref, a, z)
+		return new{typeof(rotation_local_to_lab), typeof(R_ref), typeof(z_ref), typeof(a), typeof(z)}(rotation_local_to_lab, R_ref, z_ref, a, z)
 	end
 end
-Parabolic(; axis::AbstractVector, R_ref, z_ref, a, z) = Parabolic(SVector{3}(axis), R_ref, z_ref, a, z)
 
 
 """
@@ -247,41 +204,40 @@ GeometryUnion(geoms...) = GeometryUnion(geoms)
 end # module Geometries
 
 
-"""Prepare for computations by caching trig values"""
-prepare_for_computations(g::Geometries.Conical) = @modify(Geometries.AngleTrigCached_fromangle, g.φj)
-ustrip(g::Geometries.Conical) = @modify(z -> _u_to_code(z, UCTX.L0), g.z)
+@inline rotation_local_to_lab(g::Union{Geometries.Conical, Geometries.Cylindrical, Geometries.Parabolic}) = g.rotation_local_to_lab
+@inline geometry_axis(g::Geometries.AbstractGeometry) = rotation_local_to_lab(g)[:, 3]
 
-prepare_for_computations(g::Geometries.Cylindrical) = g
-ustrip(g::Geometries.Cylindrical) = @p let
+@unstable begin
+# Rotation parametrizations (e.g. Euler angles) recompute their trig on every use: store the matrix.
+prepare_own_fields(g::Geometries.Conical) = @p let
 	g
-	@modify(_u_to_code(_, UCTX.L0), __.z)
-	@modify(_u_to_code(_, UCTX.L0), __.radius)
+	@modify(Geometries.AngleTrigCached_fromangle, __.φj)
+	@modify(RotMatrix, __.rotation_local_to_lab)
+end
+prepare_own_fields(g::Geometries.Cylindrical) = @modify(RotMatrix, g.rotation_local_to_lab)
+prepare_own_fields(g::Geometries.Parabolic) = @p let
+	g
+	@modify(FixedExponent, __.a)
+	@modify(RotMatrix, __.rotation_local_to_lab)
 end
 
-@unstable prepare_for_computations(g::Geometries.Parabolic) = @modify(FixedExponent, g.a)
-ustrip(g::Geometries.Parabolic) = @p let
-	g
-	@modify(_u_to_code(_, UCTX.L0), __.z)
-	@modify(_u_to_code(_, UCTX.L0), __.R_ref)
-	@modify(_u_to_code(_, UCTX.L0), __.z_ref)
+to_code_units_own_fields(g::Geometries.Conical) = @modify(x -> _u_to_code(x, UCTX.L0), g.z)
+to_code_units_own_fields(g::Geometries.Cylindrical) = modify(x -> _u_to_code(x, UCTX.L0), g, @o _.radius _.z)
+to_code_units_own_fields(g::Geometries.Parabolic) = modify(x -> _u_to_code(x, UCTX.L0), g, @o _.R_ref _.z_ref _.z)
+to_code_units_own_fields(g::Geometries.Ellipsoid) = @modify(x -> _u_to_code(x, UCTX.L0), g.sizes)
+to_code_units_own_fields(g::Geometries.Ball) = @modify(x -> _u_to_code(x, UCTX.L0), g.size)
+to_code_units_own_fields(wl::Geometries.InertialWorldline) = @modify(x -> _u_to_code(x, UCTX.L0), wl.x0)
 end
-
-prepare_for_computations(g::Geometries.Ellipsoid) = g
 
 @inline four_velocity(g::Geometries.Ellipsoid, x4) = four_velocity(g.center)
 @inline four_velocity(wl::Geometries.InertialWorldline) = wl.u
 
-# Worldline-based geometries depend on x4.t (their is_inside reads it via x4 - g.center.x0).
-@inline is_time_independent(::Geometries.Ellipsoid) = false
-@inline is_time_independent(::Geometries.Ball) = false
-@inline is_time_independent(::Geometries.Ball{Geometries.StationaryAtOrigin}) = true
+# Not the worldline-based geometries: their is_inside reads x4.t via x4 - g.center.x0.
+@inline is_time_independent(::Union{Geometries.Conical, Geometries.Cylindrical, Geometries.Parabolic, Geometries.PowerLawDisk,
+	Geometries.Ball{Geometries.StationaryAtOrigin}}) = true
 
-@inline function geometry_axis(g::Geometries.Ball{Geometries.StationaryAtOrigin})
-	T = eltype(g.size)
-	return SVector(zero(T), zero(T), oneunit(T))
-end
+@inline rotation_local_to_lab(g::Geometries.Ball{Geometries.StationaryAtOrigin}) = one(RotMatrix3{float(typeof(g.size))})
 
-prepare_for_computations(g::Geometries.Ball) = g
 
 @inline four_velocity(g::Geometries.Ball, x4) = four_velocity(g.center)
 @inline four_velocity(g::Geometries.Ball{Geometries.StationaryAtOrigin}, x4) =
@@ -334,10 +290,7 @@ end
 	quad = minkowski_dot(v, v)
 	D = 4 / R_sq * (p1_sq - (gram + quad) / R_sq)
 
-	if !(D > 0) || iszero(A)
-		s0 = zero(A)
-		return s0 .. (s0 - eps(oneunit(s0)))
-	end
+	(!(D > 0) || iszero(A)) && return _empty_interval(A)
 
 	sD = √(D)
 	s1 = (-B - sD) / (2 * A)
@@ -351,10 +304,7 @@ end
 	b  = dot(n̂, r0)
 	c  = dot(r0, r0) - g.size^2
 	D  = b^2 - c
-	if !(D > 0)
-		s0 = zero(D)
-		return s0 .. (s0 - eps(oneunit(s0)))
-	end
+	!(D > 0) && return _empty_interval(D)
 	sD = √D
 	return (-b - sD) .. (-b + sD)
 end
@@ -366,53 +316,25 @@ end
 	return (; r, θ)
 end
 
-@inline function rotation_local_to_lab(g::Geometries.Ball{Geometries.StationaryAtOrigin})
-	T = eltype(g.size)
-	return SMatrix{3,3,T}(I)
-end
-
-function z_interval(g::Geometries.Ellipsoid, ray::Ray)
-	@assert g.center isa Geometries.InertialWorldline
+z_interval(g::Geometries.Ellipsoid{<:Geometries.InertialWorldline}, ray::Ray) =
 	_ellipsoid_worldtube_interval(g.center.u, g.center.x0, g.sizes, ray)
-end
 
-"""Extract the axis vector (third column of rotation matrix) from a Conical geometry"""
-@inline geometry_axis(g::Geometries.Conical) = g.R_local_to_lab[:,3]
-Accessors.set(g::Geometries.Conical, ::typeof(geometry_axis), v::SVector{3}) = Geometries.Conical(v, g.φj, g.z)
-
-@inline geometry_axis(g::Geometries.Cylindrical) = g.R_local_to_lab[:,3]
-Accessors.set(g::Geometries.Cylindrical, ::typeof(geometry_axis), v::SVector{3}) = Geometries.Cylindrical(v, g.radius, g.z)
-
-@inline geometry_axis(g::Geometries.Parabolic) = g.R_local_to_lab[:,3]
-Accessors.set(g::Geometries.Parabolic, ::typeof(geometry_axis), v::SVector{3}) = Geometries.Parabolic(v, g.R_ref, g.z_ref, g.a, g.z)
+@inline is_inside(g::Geometries.Ellipsoid{<:Geometries.InertialWorldline}, x4) =
+	sum(abs2, _rest_offset(g.center.u, g.center.x0, x4) ./ g.sizes) ≤ 1
 
 """
-Compute cylindrical coordinates from rotation matrix.
-
-Takes rotation matrix R_local_to_lab and spacetime position x4.
-Returns:
-- `r`: spatial position in lab frame
-- `z`: axial distance (z-coordinate in local frame)
-- `r_local`: position in local frame (where z is along axis)
-- `r_perp`: perpendicular component in lab frame (r - z*axis)
-- `ρ`: cylindrical radius (distance from axis in transverse plane)
+Cylindrical coordinates of `x4` about the unit `axis` through the origin: axial `z`,
+the lab-frame component `r_perp` perpendicular to the axis, and its length `ρ`.
 """
-@inline _cylindrical_coords(R, x4) = begin
-	r = @swiz x4.xyz
-	# if we needed r_local, that's probably optimal:
-	# r_local = R' * r  # Transform to local frame (R' maps lab → local)
-	# z = r_local[3]    # Axial coordinate is z-component in local frame
-	# ρ = hypot(r_local[1], r_local[2])  # Cylindrical radius in transverse plane
-	# # Perpendicular component: zero out z in local frame, transform back to lab
-	# r_perp = R * SVector(r_local[1], r_local[2], zero(z))
-
-	# but in practice, we don't need r_local:
-	axis = R[:, 3]  # Third column is axis in lab frame
+@inline _cylindrical_coords(axis::SVector{3}, x4) = let r = @swiz x4.xyz
 	z = dot(axis, r)
 	r_perp = r - z * axis
-	ρ = norm(r_perp)
-	return (; r, z, r_perp, ρ)
+	(; z, r_perp, ρ = norm(r_perp))
 end
+
+"""Envelope radius at axial distance z: R(z) = z · tan φj"""
+@inline _envelope_radius(g::Geometries.Conical, z) = z * tan(g.φj)
+@inline _envelope_exponent(::Geometries.Conical) = 1
 
 """
     natural_coords(g::Conical, x4) -> NamedTuple
@@ -423,8 +345,8 @@ Returns `(z, ρ, η)` where:
 - `η`: normalized radial coordinate `η = ρ / (z * tan(φj))`
 """
 @inline function natural_coords(g::Geometries.Conical, x4)
-	(; z, ρ) = _cylindrical_coords(g.R_local_to_lab, x4)
-	η = ρ / (z * tan(g.φj))
+	(; z, ρ) = _cylindrical_coords(geometry_axis(g), x4)
+	η = ρ / _envelope_radius(g, z)
 	return (; z, ρ, η)
 end
 
@@ -442,8 +364,8 @@ Returns just the axial coordinate `z` (optimized version).
 Test if position is inside the conical volume.
 """
 @inline function is_inside(g::Geometries.Conical, x4)
-	(; z, ρ) = _cylindrical_coords(g.R_local_to_lab, x4)
-	return (z ∈ g.z) && ρ ≤ z * tan(g.φj)
+	(; z, ρ) = _cylindrical_coords(geometry_axis(g), x4)
+	return (z ∈ g.z) && ρ ≤ _envelope_radius(g, z)
 end
 
 """
@@ -455,36 +377,24 @@ The ray is parameterized as `r(s) = r0 + s·n̂` where `n̂ = direction3(ray)`.
 Returns the interval of `s` values for which the ray is inside the truncated cone.
 """
 function z_interval(g::Geometries.Conical, ray::Ray)
-	@boundscheck @assert 0 ≤ leftendpoint(g.z) ≤ rightendpoint(g.z)
-	c2 = cos(g.φj)^2
+	@boundscheck @assert isempty(g.z) || 0 ≤ leftendpoint(g.z)
+	FT = eltype(ray.x0) |> float
+	isempty(g.z) && return _empty_interval(FT)
 	r0 = @swiz ray.x0.xyz
 	n̂ = direction3(ray)
 	axis = geometry_axis(g)
 	a_n = dot(axis, n̂)    # projection of ray direction onto cone axis
-
-	# Cone inequality: (axis⋅r)² ≥ cos²(φj)·|r|².
-	# With r(s) = r0 + s·n̂:
-	#   axis⋅r(s) = α0 + a_n·s
-	#   |r(s)|² = |r0|² + 2·d0·s + s²
-	# where d0 = r0⋅n̂.
 	α0 = dot(axis, r0)
-	d0 = dot(r0, n̂)
-	r02 = dot(r0, r0)
-	A = a_n^2 - c2
-	B = 2 * (α0 * a_n - c2 * d0)
-	C = α0^2 - c2 * r02
-
-	FT = eltype(ray.x0) |> float
-	emptyseg = let
-		sref = FT(0)
-		sref .. (sref - eps(oneunit(sref)))
+	# length unit of the cone intersection below: the anchor's distance from the apex (ℓ¹; 1 if 0)
+	L = let l = sum(abs, r0)
+		iszero(l) ? oneunit(l) : l
 	end
-	infseg = FT(-Inf) .. FT(Inf)
+	inv_L = inv(L)
 
 	# 1) Restrict to truncation interval in along-axis coordinate: axis⋅r(s) ∈ g.z.
 	#    axis⋅r(s) = α0 + a_n·s, so s = (z_boundary - α0) / a_n.
 	ss_trunc = if iszero(a_n)
-		(α0 ∈ g.z) ? infseg : emptyseg
+		(α0 ∈ g.z) ? FT(-Inf) .. FT(Inf) : _empty_interval(FT)
 	else
 		zmin, zmax = endpoints(g.z)
 		s1 = (zmin - α0) / a_n
@@ -494,39 +404,43 @@ function z_interval(g::Geometries.Conical, ray::Ray)
 
 	isempty(ss_trunc) && return ss_trunc
 
-	# 2) Intersect with the infinite cone.
-	# Solve A·s² + B·s + C ≥ 0 and clip to `ss_trunc`.
-	s_cone = let
-		D = B^2 - 4 * A * C
-		if iszero(A)
-			# Linear case: B·s + C ≥ 0.
-			if iszero(B)
-				(C >= 0) ? infseg : emptyseg
-			elseif B > 0
-				(-C / B) .. infseg.right
-			else
-				infseg.left .. (-C / B)
-			end
-		elseif D < 0
-			# No real roots: sign is constant (A and C have same sign when D<0).
-			(C >= 0) ? infseg : emptyseg
+	# 2) Intersect with the infinite cone |r⊥|² ≤ tan²φj·(axis⋅r)², r⊥ ⟂ axis, along r = L·(r̂_c + τ·n̂), s = L·τ − r0⋅n̂
+	#    from the ray's closest point to the apex L·r̂_c:
+	#   A·τ² + 2b·τ + C ≥ 0,  A = tan²φj·a_n² − |m|²,  b = tan²φj·ĉ·a_n − p⋅m,  C = tan²φj·ĉ² − |p|²,
+	#   b² − A·C = tan²φj·|a_n·p − ĉ·m|² − |p × m|²,  ĉ = axis⋅r̂_c, p = r̂_c − ĉ·axis, m = n̂ − a_n·axis.
+	# In units of L and with r⊥ apart: no products of two lengths (Float32 overflow), no cancellation at narrow φj.
+	T2 = tan(g.φj)^2
+	t0 = dot(r0, n̂)
+	r_c = r0 - t0 * n̂
+	r̂_c = r_c * inv_L
+	ĉ = (α0 - t0 * a_n) * inv_L
+	p = r̂_c - ĉ * axis
+	m = n̂ - a_n * axis
+	A = T2 * a_n^2 - dot(m, m)
+	b = T2 * ĉ * a_n - dot(p, m)
+	C = T2 * ĉ^2 - dot(p, p)
+	D = T2 * sum(abs2, a_n * p - ĉ * m) - sum(abs2, cross(p, m))
+	s_at(τ) = L * τ - t0
+
+	s_cone = if iszero(A)
+		# Linear case: 2b·τ + C ≥ 0.
+		if iszero(b)
+			(C >= 0) ? FT(-Inf) .. FT(Inf) : _empty_interval(FT)
+		elseif b > 0
+			s_at(-C / (2 * b)) .. FT(Inf)
 		else
-			s1 = (-B - √D) / (2 * A)
-			s2 = (-B + √D) / (2 * A)
-			slo, shi = minmax(s1, s2)
-			if A < 0
-				slo .. shi
-			else
-				# cone interior outside the roots
-				left = infseg.left .. slo
-				right = shi .. infseg.right
-				# Prefer the side that overlaps `ss_trunc`
-				L = ss_trunc ∩ left
-				R = ss_trunc ∩ right
-				@boundscheck @assert isempty(L) || isempty(R)
-				!isempty(L) ? L : R
-			end
+			FT(-Inf) .. s_at(-C / (2 * b))
 		end
+	elseif D < 0
+		# No real roots: sign is constant (A and C have same sign when D<0).
+		(C >= 0) ? FT(-Inf) .. FT(Inf) : _empty_interval(FT)
+	else
+		# roots q/A and C/q, without cancellation; q = 0 only for the double root τ = 0
+		sD = √D
+		q = -(b + (b ≥ 0 ? sD : -sD))
+		slo, shi = minmax(s_at(q / A), s_at(iszero(q) ? zero(q) : C / q))
+		# A > 0: outside the roots, one piece in each nappe; g.z ≥ 0 keeps the one the ray enters along a_n
+		A < 0 ? slo .. shi : a_n > 0 ? shi .. FT(Inf) : FT(-Inf) .. slo
 	end
 
 	return ss_trunc ∩ s_cone
@@ -538,7 +452,7 @@ end
 # ============================================================================
 
 @inline function natural_coords(g::Geometries.Cylindrical, x4)
-	(; z, ρ) = _cylindrical_coords(g.R_local_to_lab, x4)
+	(; z, ρ) = _cylindrical_coords(geometry_axis(g), x4)
 	η = ρ / g.radius
 	return (; z, ρ, η)
 end
@@ -547,7 +461,7 @@ end
 	dot(geometry_axis(g), @swiz x4.xyz)
 
 @inline function is_inside(g::Geometries.Cylindrical, x4)
-	(; z, ρ) = _cylindrical_coords(g.R_local_to_lab, x4)
+	(; z, ρ) = _cylindrical_coords(geometry_axis(g), x4)
 	return (z ∈ g.z) && ρ ≤ g.radius
 end
 
@@ -560,23 +474,18 @@ The ray is parameterized as `r(s) = r0 + s·n̂`.
 Returns the interval of `s` values for which the ray is inside the truncated cylinder.
 """
 function z_interval(g::Geometries.Cylindrical, ray::Ray)
-	@boundscheck @assert 0 ≤ leftendpoint(g.z) ≤ rightendpoint(g.z)
+	@boundscheck @assert leftendpoint(g.z) ≤ rightendpoint(g.z)
 	r0 = @swiz ray.x0.xyz
 	n̂ = direction3(ray)
 	axis = geometry_axis(g)
 	a_n = dot(axis, n̂)
 
 	FT = eltype(ray.x0) |> float
-	emptyseg = let
-		sref = FT(0)
-		sref .. (sref - eps(oneunit(sref)))
-	end
-	infseg = FT(-Inf) .. FT(Inf)
 
 	# 1) Axial truncation: axis⋅r(s) ∈ g.z
 	α0 = dot(axis, r0)
 	ss_trunc = if iszero(a_n)
-		(α0 ∈ g.z) ? infseg : emptyseg
+		(α0 ∈ g.z) ? FT(-Inf) .. FT(Inf) : _empty_interval(FT)
 	else
 		zmin, zmax = endpoints(g.z)
 		s1 = (zmin - α0) / a_n
@@ -596,11 +505,11 @@ function z_interval(g::Geometries.Cylindrical, ray::Ray)
 
 	ss_cyl = if iszero(A)
 		# Ray parallel to axis: either always inside or always outside
-		(C ≤ 0) ? infseg : emptyseg
+		(C ≤ 0) ? FT(-Inf) .. FT(Inf) : _empty_interval(FT)
 	else
 		D = B^2 - 4 * A * C
 		if !(D > 0)
-			emptyseg
+			_empty_interval(FT)
 		else
 			sD = √(D)
 			s1 = (-B - sD) / (2 * A)
@@ -612,8 +521,6 @@ function z_interval(g::Geometries.Cylindrical, ray::Ray)
 	return ss_trunc ∩ ss_cyl
 end
 
-rotation_local_to_lab(geom::Geometries.Cylindrical) = geom.R_local_to_lab
-
 # ============================================================================
 # Parabolic geometry methods
 # ============================================================================
@@ -621,8 +528,11 @@ rotation_local_to_lab(geom::Geometries.Cylindrical) = geom.R_local_to_lab
 """Envelope radius at axial distance z: R(z) = R_ref · (z / z_ref)^a"""
 @inline _envelope_radius(g::Geometries.Parabolic, z) = g.R_ref * (z / g.z_ref)^g.a
 
+"""Exponent `a` of the envelope radius `R ∝ z^a`."""
+@inline _envelope_exponent(g::Geometries.Parabolic) = _value(g.a)
+
 @inline function natural_coords(g::Geometries.Parabolic, x4)
-	(; z, ρ) = _cylindrical_coords(g.R_local_to_lab, x4)
+	(; z, ρ) = _cylindrical_coords(geometry_axis(g), x4)
 	R_at_z = _envelope_radius(g, z)
 	η = ρ / R_at_z
 	return (; z, ρ, η)
@@ -632,120 +542,82 @@ end
 	dot(geometry_axis(g), @swiz x4.xyz)
 
 @inline function is_inside(g::Geometries.Parabolic, x4)
-	(; z, ρ) = _cylindrical_coords(g.R_local_to_lab, x4)
+	(; z, ρ) = _cylindrical_coords(geometry_axis(g), x4)
 	return (z ∈ g.z) && ρ ≤ _envelope_radius(g, z)
 end
 
 """
     z_interval(g::Parabolic, ray) -> Interval
 
-Compute ray-envelope intersection interval in the ray parameter `s`.
-
-Uses 3-point bracketing (at truncation endpoints and closest-approach to axis)
-followed by conservative bisection (~10 iterations per root).
+Ray–envelope intersection in the ray parameter `s`. Inside ⇔ h(s) = (ρ/R_ref)^(1/a) − z/z_ref ≤ 0 within the
+truncation; h is convex along a straight ray for 0 < a ≤ 1, so the intersection is one interval and its ends are
+found by Newton steps from outside (`_convex_boundary`). A ray perpendicular to the axis is a chord of a circle.
 """
 function z_interval(g::Geometries.Parabolic, ray::Ray)
-	@boundscheck @assert 0 ≤ leftendpoint(g.z) ≤ rightendpoint(g.z)
+	@boundscheck @assert isempty(g.z) || 0 ≤ leftendpoint(g.z)
+	FT = eltype(ray.x0) |> float
+	isempty(g.z) && return _empty_interval(FT)
 	r0 = @swiz ray.x0.xyz
 	n̂ = direction3(ray)
 	axis = geometry_axis(g)
-	a_n = dot(axis, n̂)    # projection of ray direction onto axis
 
-	FT = eltype(ray.x0) |> float
-	emptyseg = let
-		sref = FT(0)
-		sref .. (sref - eps(oneunit(sref)))
-	end
-	infseg = FT(-Inf) .. FT(Inf)
-
-	# ── Step A: Bracket from axial truncation ∩ radial bounding ──
+	# along the ray: z(s) = α0 + a_n·s, ρ²(s) = ρc² + n⊥²·(s − s_c)²;
+	# radii in units of R_ref (ρ̂ = ρ / R_ref): squares of lengths overflow Float32 at pc in cm
+	a_n = dot(axis, n̂)
 	α0 = dot(axis, r0)
+	n⊥ = n̂ - a_n * axis
+	n⊥_sq = dot(n⊥, n⊥)
+	r0⊥ = r0 - α0 * axis
+	s_c = iszero(n⊥_sq) ? zero(FT) : -dot(r0⊥, n⊥) / n⊥_sq
+	inv_R_ref = inv(g.R_ref)
+	ρ̂c_sq = sum(abs2, (r0⊥ + s_c * n⊥) * inv_R_ref)
+	chord(R̂) = ρ̂c_sq ≤ R̂^2 ? (w = g.R_ref * √((R̂^2 - ρ̂c_sq) / n⊥_sq); (s_c - w) .. (s_c + w)) : _empty_interval(FT)
 
-	r0_perp = r0 - α0 * axis
-	n̂_perp = n̂ - a_n * axis
-	n_perp_sq = dot(n̂_perp, n̂_perp)
-	r0n_perp = dot(r0_perp, n̂_perp)
-	r0_perp_sq = dot(r0_perp, r0_perp)
+	iszero(a_n) && return α0 ∈ g.z ? chord(_envelope_radius(g, α0) * inv_R_ref) : _empty_interval(FT)
 
-	# Axial truncation: z(s) ∈ [z_min, z_max] (may be ±Inf when a_n ≈ 0)
-	s_lo, s_hi = if iszero(a_n)
-		(α0 ∈ g.z) || return emptyseg
-		FT(-Inf), FT(Inf)
-	else
-		zmin, zmax = endpoints(g.z)
-		s1 = (zmin - α0) / a_n
-		s2 = (zmax - α0) / a_n
-		min(s1, s2), max(s1, s2)
+	# bracket: truncation ∩ cylinder ρ ≤ R(z_max)
+	s1, s2 = (endpoints(g.z) .- α0) ./ a_n
+	ss_trunc = min(s1, s2) .. max(s1, s2)
+	R̂_max = _envelope_radius(g, maximum(g.z)) * inv_R_ref
+	bracket = iszero(n⊥_sq) ? (ρ̂c_sq ≤ R̂_max^2 ? ss_trunc : _empty_interval(FT)) : ss_trunc ∩ chord(R̂_max)
+	isempty(bracket) && return _empty_interval(FT)
+	s_lo, s_hi = endpoints(bracket)
+
+	# (h, dh/ds); z ≥ 0 on the bracket, clamped against rounding so that h > 0 implies ρ > 0
+	p = inv(g.a)
+	inv_z_ref = inv(g.z_ref)
+	@inline _h(s) = begin
+		Δ̂ = (s - s_c) * inv_R_ref
+		ρ̂_sq = ρ̂c_sq + n⊥_sq * Δ̂^2
+		P = ρ̂_sq^_half(p)
+		(P - max(α0 + a_n * s, zero(α0)) * inv_z_ref, _value(p) * P * n⊥_sq * Δ̂ * inv_R_ref / ρ̂_sq - a_n * inv_z_ref)
 	end
 
-	# Radial bounding: ρ(s) ≤ R_max (always finite, clips ±Inf)
-	R_max = _envelope_radius(g, maximum(g.z))
-	D_rad = r0n_perp^2 - n_perp_sq * (r0_perp_sq - R_max^2)
-	D_rad < 0 && return emptyseg
-	if n_perp_sq > 0
-		sD = √D_rad / n_perp_sq
-		s_c = -r0n_perp / n_perp_sq
-		s_lo = max(s_lo, s_c - sD)
-		s_hi = min(s_hi, s_c + sD)
-	elseif r0_perp_sq > R_max^2
-		return emptyseg
+	(; s, hit) = _convex_boundary(_h, s_lo, s_hi)
+	hit || return _empty_interval(FT)
+	return s .. _convex_boundary(_h, s_hi, s).s
+end
+
+"""
+    _convex_boundary(h, s0, s1) -> (; s, hit)
+
+First boundary of {h ≤ 0} from `s0` towards `s1`, for convex `h` (`h(s)` returns `(h, dh/ds)`): `s0` if inside,
+else Newton steps, which stay outside and approach it monotonically. `hit = false`: no inside point up to `s1`.
+Converges linearly at multiple roots (tangent rays, the apex); the step cap ends those.
+"""
+@inline function _convex_boundary(h, s0, s1)
+	fwd = s1 > s0
+	s = s0
+	for _ in 1:100
+		hs, dhs = h(s)
+		hs ≤ 0 && return (; s, hit=true)
+		(fwd ? dhs ≥ 0 : dhs ≤ 0) && return (; s, hit=false)   # moving away from the inside
+		s_new = s - hs / dhs
+		(fwd ? s_new > s1 : s_new < s1) && return (; s=s1, hit=first(h(s1)) ≤ 0)
+		s_new == s && return (; s, hit=true)
+		s = s_new
 	end
-
-	s_lo > s_hi && return emptyseg
-
-	# ── Step B: Boundary function f(s) = ρ²(s) - R(z(s))² ──
-
-	R_ref_sq = g.R_ref^2
-	z_ref = g.z_ref
-	two_a = g.a * StaticNum{2}()
-
-	@inline _f(s) = begin
-		ρ_sq = r0_perp_sq + 2 * r0n_perp * s + n_perp_sq * s^2
-		z_s = α0 + a_n * s
-		R_sq = R_ref_sq * (z_s / z_ref)^two_a
-		ρ_sq - R_sq
-	end
-
-	# ── Step C: Splitting point s★ (closest approach to axis) ──
-	s_star = if iszero(n_perp_sq)
-		(s_lo + s_hi) / 2
-	else
-		clamp(-r0n_perp / n_perp_sq, s_lo, s_hi)
-	end
-
-	# ── Step D: Evaluate f at 3 points, classify sign pattern ──
-	f_lo = _f(s_lo)
-	f_star = _f(s_star)
-	f_hi = _f(s_hi)
-
-	left_sign_change  = (f_lo > 0) != (f_star > 0)
-	right_sign_change = (f_star > 0) != (f_hi > 0)
-	left_is_entry  = left_sign_change && f_lo > 0      # + → -
-	left_is_exit   = left_sign_change && !(f_lo > 0)    # - → +
-	right_is_entry = right_sign_change && f_star > 0     # + → -
-	right_is_exit  = right_sign_change && !(f_star > 0)  # - → +
-
-	s_entry = if left_is_entry
-		_bisect_conservative(_f, s_lo, s_star)
-	elseif !(f_lo > 0)
-		s_lo
-	elseif right_is_entry
-		_bisect_conservative(_f, s_star, s_hi)
-	else
-		return emptyseg
-	end
-
-	s_exit = if right_is_exit
-		_bisect_conservative(_f, s_star, s_hi)
-	elseif !(f_hi > 0)
-		s_hi
-	elseif left_is_exit
-		_bisect_conservative(_f, s_lo, s_star)
-	else
-		return emptyseg
-	end
-
-	return s_entry .. s_exit
+	return (; s, hit=true)
 end
 
 """
@@ -766,77 +638,21 @@ so the interval is slightly larger than the true intersection.
 	return fa_pos ? a : b
 end
 
-rotation_local_to_lab(geom::Geometries.Parabolic) = geom.R_local_to_lab
-
 # ============================================================================
 # Coordinate transformation helpers
 # ============================================================================
 
-"""Helper: minimal rotation from unit vector a to unit vector b"""
-@inline _rotate_minimal(a::SVector{3}, b::SVector{3}, v::SVector{3}) = begin
-	ET = float(promote_type(eltype(a), eltype(b), eltype(v)))
-
-	c = dot(a, b)
-	vx = cross(a, b)
-	s = norm(vx)
-
-	# Rodrigues rotation formula for the minimal rotation mapping â -> b̂.
-	# Special-case (anti)parallel vectors for numerical stability.
-	if s < √eps(s)
-		if c > 0
-			return ET.(v)
-		else
-			# 180° rotation: axis is not unique; pick a deterministic one perpendicular to â.
-			axis = abs(a.y) < 0.9 ? SVector{3,ET}(0, 1, 0) : SVector{3,ET}(1, 0, 0)
-			k = normalize(cross(a, axis))
-			# For θ = π: R(v) = v - 2 k×(k×v) = 2(k⋅v)k - v.
-			return 2 * dot(k, v) * k - v
-		end
-	end
-
-	k = vx / s
-	# v_rot = v cosθ + (k×v) sinθ + k(k⋅v)(1-cosθ)
-	return v * c + cross(k, v) * s + k * dot(k, v) * (1 - c)
-end
-
-"""
-    rotation_local_to_lab(geom) -> SMatrix{3,3}
-
-Return the 3×3 rotation matrix `R` that maps local jet frame to lab frame.
-
-Matrix columns are lab-frame images of the local basis vectors.
-Constructed via minimal rotation from lab `ẑ` axis to `geometry_axis(geom)`.
-
-Usage:
-- lab → local coordinates: `r_local = R' * r_lab` (transpose needed)
-- local → lab coordinates: `r_lab = R * r_local` (direct)
-"""
-rotation_local_to_lab(geom::Geometries.Conical) = geom.R_local_to_lab
-
-function _axis_to_rotation(axis::SVector{3})
-	ẑ = SVector(0, 0, 1)
-	x̂ = SVector(1, 0, 0)
-	ŷ = SVector(0, 1, 0)
-
-	ex = _rotate_minimal(ẑ, axis, x̂)
-	ey = _rotate_minimal(ẑ, axis, ŷ)
-	ez = axis
-
-	return hcat(ex, ey, ez)
-end
-
 """
     rotate_lab_to_local(geom, r::SVector{3}) -> SVector{3}
 
-Convert a lab-frame spatial 3-position `r` to local coordinates defined by
-the geometry rotation matrix.
+Convert a lab-frame spatial vector `r` (position or direction) to the geometry's local frame.
 """
 @inline rotate_lab_to_local(geom::Geometries.AbstractGeometry, r::SVector{3}) = rotation_local_to_lab(geom)' * r
 
 """
     rotate_local_to_lab(geom, r_local::SVector{3}) -> SVector{3}
 
-Convert a local-frame spatial 3-position back to lab coordinates.
+Convert a local-frame spatial vector (position or direction) to lab coordinates.
 """
 @inline rotate_local_to_lab(geom::Geometries.AbstractGeometry, r_local::SVector{3}) = rotation_local_to_lab(geom) * r_local
 
@@ -881,14 +697,14 @@ end
 
 Compute the four corners of the camera's field-of-view rectangle in the geometry's local frame.
 
-The rectangle is the cross-section of the camera ray bundle at a fixed screen-plane offset `v`
-(along `cam.e2`), swept over the full `u`-range of `cam.xys` and the full `s_range` depth.
+The rectangle is the cross-section of the camera ray bundle at a fixed camera coordinate `v`,
+swept over the full `u`-range of `cam.xys` and the full `s_range` depth.
 
 # Arguments
-- `cam`: a `Camera`.
+- `cam`: a `CameraOrtho`.
 - `geom`: geometry (or `EmissionRegion`) whose local frame is used.
-- `v`: fixed offset along `cam.e2` (default `0`).
-- `s_range`: `Interval` of the ray parameter `s` (distance along `cam.n`).
+- `v`: fixed camera coordinate along the image `e2` axis (default `0`).
+- `s_range`: `Interval` of the camera depth coordinate `s` (along `photon_direction(cam)`).
 
 # Returns
 A 4-element `StructArray` of `SVector{3}`: the local-frame positions of the four corners,
@@ -899,7 +715,7 @@ ordered `(umin,s1), (umax,s1), (umax,s2), (umin,s2)`.
 	s1, s2 = endpoints(s_range)
 
 	corners_lab = map([(umin, s1), (umax, s1), (umax, s2), (umin, s2)]) do (u, s)
-		cam.origin + u * cam.e1 + v * cam.e2 + s * cam.n
+		cam.origin + cam.rotation_local_to_lab * SVector(u, v, s)
 	end |> StructArray
 
 	map(corners_lab) do r_lab
@@ -922,10 +738,11 @@ end
 	return (r ∈ g.r_range) && abs(z) ≤ _disk_half_thickness(g, r)
 end
 
-@unstable prepare_for_computations(g::Geometries.PowerLawDisk) = @modify(FixedExponent, g.a)
+@unstable prepare_own_fields(g::Geometries.PowerLawDisk) = @modify(FixedExponent, g.a)
+@unstable to_code_units_own_fields(g::Geometries.PowerLawDisk) = modify(x -> _u_to_code(x, UCTX.L0), g, @o _.r_range _.h_ref _.r_ref)
 
-@inline is_inside(gu::Geometries.GeometryUnion, x4) = any(g -> is_inside(g, x4), gu.geometries)
-@inline is_time_independent(gu::Geometries.GeometryUnion) = all(is_time_independent, gu.geometries)
+@inline is_inside(gu::Geometries.GeometryUnion, x4) = _any(@inline(g -> is_inside(g, x4)), gu.geometries)
+@inline is_time_independent(gu::Geometries.GeometryUnion) = unrolled_all(is_time_independent, gu.geometries)
 
 Base.union(g1::Geometries.AbstractGeometry, g2::Geometries.AbstractGeometry, gs::Geometries.AbstractGeometry...) = Geometries.GeometryUnion(g1, g2, gs...)
 
@@ -938,10 +755,6 @@ function z_interval(g::Geometries.PowerLawDisk, ray::Ray)
 	nz = n̂[3]
 
 	FT = eltype(ray.x0) |> float
-	emptyseg = let
-		sref = FT(0)
-		sref .. (sref - eps(oneunit(sref)))
-	end
 
 	r_min, r_max = endpoints(g.r_range)
 
@@ -951,23 +764,23 @@ function z_interval(g::Geometries.PowerLawDisk, ray::Ray)
 	d0 = dot(r0, n̂)
 	r0_sq = dot(r0, r0)
 	D_out = d0^2 - r0_sq + r_max^2
-	D_out < 0 && return emptyseg
+	D_out < 0 && return _empty_interval(FT)
 	sD_out = √D_out
-	s_lo = -d0 - sD_out
-	s_hi = -d0 + sD_out
+	ss_sphere = (-d0 - sD_out) .. (-d0 + sD_out)
 
 	# Z-slab: |z0 + nz·s| ≤ h_max
 	h_max = max(_disk_half_thickness(g, r_min), _disk_half_thickness(g, r_max))
-	if !iszero(nz)
+	bracket = if !iszero(nz)
 		s1 = (-h_max - z0) / nz
 		s2 = (h_max - z0) / nz
-		s_lo = max(s_lo, min(s1, s2))
-		s_hi = min(s_hi, max(s1, s2))
+		ss_sphere ∩ (min(s1, s2) .. max(s1, s2))
 	elseif abs(z0) > h_max
-		return emptyseg
+		return _empty_interval(FT)
+	else
+		ss_sphere  # ray parallel to the midplane, within the slab: no z restriction
 	end
-
-	s_lo > s_hi && return emptyseg
+	isempty(bracket) && return _empty_interval(FT)
+	s_lo, s_hi = endpoints(bracket)
 
 	# ── Step B: Boundary function f(s) = z² - h(r)² ──
 	# f < 0 inside the disk (and r ∈ r_range); f > 0 outside
@@ -1012,7 +825,7 @@ function z_interval(g::Geometries.PowerLawDisk, ray::Ray)
 	elseif right_is_entry
 		_bisect_conservative(_f, s_star, s_hi)
 	else
-		return emptyseg
+		return _empty_interval(FT)
 	end
 
 	s_exit = if right_is_exit
@@ -1022,7 +835,7 @@ function z_interval(g::Geometries.PowerLawDisk, ray::Ray)
 	elseif left_is_exit
 		_bisect_conservative(_f, s_lo, s_star)
 	else
-		return emptyseg
+		return _empty_interval(FT)
 	end
 
 	return s_entry .. s_exit

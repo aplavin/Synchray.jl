@@ -50,9 +50,8 @@ function synchrotron_sphere_image(; render_field, log_path, suffix="")
         center=S.FourPosition(5.0, 0.0, 0.0, 5.0),
         radius=1,
         u0=S.FourVelocity(SVector(0.0, 0.0, 0.0)),
-        ne0=1.0,
         B0=1.0,
-        electrons=S.IsotropicPowerLawElectrons(; p=2.5, Cj=1.0, Ca),
+        electrons=S.Profiles.Constant(1.0) => S.ScalingLawElectrons(; p=2.5, Cj=1.0, Ca),
     )
 
     fields = (

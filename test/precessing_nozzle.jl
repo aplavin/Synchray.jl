@@ -2,7 +2,7 @@
     import Synchray as S
     
     geom = S.Geometries.Conical(
-        axis = SA[0.0, 0.0, 1.0],
+        rotation_local_to_lab = RotY(0.0),
         φj = 0.05,
         z = 1.0 .. 100.0
     )
@@ -39,7 +39,7 @@ end
     import Synchray as S
     
     geom = S.Geometries.Conical(
-        axis = SA[0.0, 0.0, 1.0],
+        rotation_local_to_lab = RotY(0.0),
         φj = 0.05,
         z = 1.0 .. 100.0
     )
@@ -97,7 +97,7 @@ end
     import Synchray as S
     
     geom = S.Geometries.Conical(
-        axis = SA[0.0, 0.0, 1.0],
+        rotation_local_to_lab = RotY(0.0),
         φj = 0.05,
         z = 1.0 .. 100.0
     )
@@ -155,7 +155,7 @@ end
     
     region = S.EmissionRegion(
         geometry = S.Geometries.Conical(
-            axis = SA[0.0, 0.0, 1.0],
+            rotation_local_to_lab = RotY(0.0),
             φj = 0.05,
             z = 1.0 .. 50.0
         ),
@@ -164,7 +164,12 @@ end
             S.Profiles.Constant(10.0)
         ),
         emission = S.SynchrotronEmission(
-            ne = S.Profiles.Modified(
+            B = S.BFieldSpec(
+                S.Profiles.Axial(S.PowerLaw(-1; val0=1e-3, s0=1.0)),
+                S.Directions.Scalar(),
+                b -> S.FullyTangled(b)
+            ),
+            electrons = S.Profiles.Modified(
                 S.Profiles.Axial(S.PowerLaw(-2; val0=1e3, s0=1.0)),
                 S.Patterns.PrecessingNozzle(
                     θ_precession = 0.02,
@@ -173,13 +178,7 @@ end
                     β_flow = 0.99,
                     profile = S.Patterns.TophatBump(10.0)
                 )
-            ),
-            B = S.BFieldSpec(
-                S.Profiles.Axial(S.PowerLaw(-1; val0=1e-3, s0=1.0)),
-                S.Directions.Scalar(),
-                b -> S.FullyTangled(b)
-            ),
-            electrons = S.IsotropicPowerLawElectrons(; p=2.5, Cj=1.0, Ca=0.1),
+            ) => S.ScalingLawElectrons(; p=2.5, Cj=1.0, Ca=0.1),
         ),
     )
     
@@ -192,7 +191,7 @@ end
     @test isfinite(ne_val)
 end
 
-@testitem "PrecessingNozzle - ustrip" begin
+@testitem "PrecessingNozzle - to_code_units" begin
     import Synchray as S
     using Unitful
     
@@ -204,7 +203,7 @@ end
         profile = S.Patterns.TophatBump(10.0)
     )
     
-    @test S.ustrip(nozzle) === S.Patterns.PrecessingNozzle(
+    @test S.to_code_units(nozzle) === S.Patterns.PrecessingNozzle(
         θ_precession = 0.02,
         θ_nozzle = 0.005,
         period = 1.49896229e12,

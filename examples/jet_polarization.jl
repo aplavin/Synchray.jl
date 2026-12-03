@@ -6,7 +6,7 @@ function conical_jet_polarization_evpa_image(; render_field, log_path, suffix=""
 
     φj = 2u"°"
     θ = 7u"°"
-    axis = SVector(sin(θ), 0, cos(θ))
+    rotation_local_to_lab = RotY(θ)
 
     Bscale = Profiles.Axial(S.PowerLaw(-1; val0=1, s0=1))
     Bconfigs = (
@@ -15,7 +15,7 @@ function conical_jet_polarization_evpa_image(; render_field, log_path, suffix=""
         (name="helical ψ=45°", B=S.BFieldSpec(Bscale, Directions.HelicalAT(45u"°"), identity)),
     )
 
-    electrons = S.IsotropicPowerLawElectrons(; p=2.3, Cj=1, Ca=0.1)
+    electrons = S.ScalingLawElectrons(; p=2.3, Cj=1, Ca=9)
 
     fig = Figure()
 
@@ -25,50 +25,45 @@ function conical_jet_polarization_evpa_image(; render_field, log_path, suffix=""
         Axis(pos[1, 1]; title="$(bc.name), ordered", aspect=DataAspect(), width=350, height=350)
 
         jet0 = S.EmissionRegion(;
-            geometry = Geometries.Conical(; axis, φj, z=1e-3 .. 50),
+            geometry = Geometries.Conical(; rotation_local_to_lab, φj, z=1e-3 .. 50),
             velocity = S.VelocitySpec(Directions.Radial(), S.beta, Profiles.Constant(0.995)),
             emission = S.SynchrotronEmission(;
-                ne = Profiles.Axial(S.PowerLaw(-2; val0=1, s0=1)),
                 bc.B,
-                electrons,
+                electrons = Profiles.Axial(S.PowerLaw(-2; val0=1, s0=1)) => electrons,
             ),
         ) |> S.prepare_for_computations
-        jet0 = @set jet0.emission.electrons.Ca_ordered = 9 / jet0.emission.electrons.sinavg_a
 
-        img_IQU = render_field(jet0; extent=3, ν=1, what=S.IntensityIQU())
-        img_I = getproperty.(img_IQU, :I)
+        img_stokes = render_field(jet0; extent=3, ν=1, what=S.StokesLinear())
+        img_I = getproperty.(img_stokes, :I)
 
         plt = heatmap!(img_I; colormap=:magma, colorscale=SymLog(1e-4 * maximum(img_I)))
-        evpa_ticks!(img_IQU; step=5, min_I_frac=1e-5)
+        evpa_ticks!(img_stokes; step=5, min_I_frac=1e-5)
         Colorbar(pos[1, 2], plt; tickformat=EngTicks(:symbol))
         hidespines!()
         hidedecorations!()
     end
 
-    # Row 2: TangledOrderedMixture fields (κ=2)
-    κ = 2.0
+    # Row 2: TangledOrderedMixture fields, ordered fraction 2/3
     for (c, bc) in enumerate(Bconfigs)
         pos = fig[2, c]
-        Axis(pos[1, 1]; title="$(bc.name), κ=$(κ)", aspect=DataAspect(), width=350, height=350)
+        Axis(pos[1, 1]; title="$(bc.name), f=2/3", aspect=DataAspect(), width=350, height=350)
 
-        B_mixed = @set $(bc.B).wrap = b -> S.TangledOrderedMixture(b, κ)
+        B_mixed = @set $(bc.B).wrap = b -> S.TangledOrderedMixture(b; ordered_fraction=2 * one(eltype(b)) / 3)
 
         jet0 = S.EmissionRegion(;
-            geometry = Geometries.Conical(; axis, φj, z=1e-3 .. 50),
+            geometry = Geometries.Conical(; rotation_local_to_lab, φj, z=1e-3 .. 50),
             velocity = S.VelocitySpec(Directions.Radial(), S.beta, Profiles.Constant(0.995)),
             emission = S.SynchrotronEmission(;
-                ne = Profiles.Axial(S.PowerLaw(-2; val0=1, s0=1)),
                 B = B_mixed,
-                electrons,
+                electrons = Profiles.Axial(S.PowerLaw(-2; val0=1, s0=1)) => electrons,
             ),
         ) |> S.prepare_for_computations
-        jet0 = @set jet0.emission.electrons.Ca_ordered = 9 / jet0.emission.electrons.sinavg_a
 
-        img_IQU = render_field(jet0; extent=3, ν=1, what=S.IntensityIQU())
-        img_I = getproperty.(img_IQU, :I)
+        img_stokes = render_field(jet0; extent=3, ν=1, what=S.StokesLinear())
+        img_I = getproperty.(img_stokes, :I)
 
         plt = heatmap!(img_I; colormap=:magma, colorscale=SymLog(1e-4 * maximum(img_I)))
-        evpa_ticks!(img_IQU; step=5, min_I_frac=1e-5)
+        evpa_ticks!(img_stokes; step=5, min_I_frac=1e-5)
         Colorbar(pos[1, 2], plt; tickformat=EngTicks(:symbol))
         hidespines!()
         hidedecorations!()
@@ -84,7 +79,7 @@ function jet_combined_velocity_helicalrt_image(; render_field, log_path, suffix=
 
     φj = 2u"°"
     θ = 7u"°"
-    axis = SVector(sin(θ), 0, cos(θ))
+    rotation_local_to_lab = RotY(θ)
 
     Bscale = Profiles.Axial(S.PowerLaw(-1; val0=1, s0=1))
 
@@ -101,7 +96,7 @@ function jet_combined_velocity_helicalrt_image(; render_field, log_path, suffix=
                   S.VelocitySpec(Directions.Toroidal(), S.beta, Profiles.RigidRotation(; β_ref=0.02, ρ_ref=1.0))),
     )
 
-    electrons = S.IsotropicPowerLawElectrons(; p=2.3, Cj=1, Ca=0.1)
+    electrons = S.ScalingLawElectrons(; p=2.3, Cj=1, Ca=0.1)
 
     fig = Figure()
     for (r, vc) in enumerate(velocity_configs), (c, bc) in enumerate(Bconfigs)
@@ -109,20 +104,19 @@ function jet_combined_velocity_helicalrt_image(; render_field, log_path, suffix=
         Axis(pos[1, 1]; title="$(vc.name), $(bc.name)", aspect=DataAspect(), width=350, height=350)
 
         jet = S.EmissionRegion(;
-            geometry = Geometries.Conical(; axis, φj, z=1e-3 .. 50),
+            geometry = Geometries.Conical(; rotation_local_to_lab, φj, z=1e-3 .. 50),
             vc.velocity,
             emission = S.SynchrotronEmission(;
-                ne = Profiles.AxialTransverse(S.PowerLaw(-2; val0=1, s0=1), η -> exp(-4 * η^2)),
                 bc.B,
-                electrons,
+                electrons = Profiles.AxialTransverse(S.PowerLaw(-2; val0=1, s0=1), η -> exp(-4 * η^2)) => electrons,
             ),
         ) |> S.prepare_for_computations
 
-        img_IQU = render_field(jet; extent=3, ν=1, what=S.IntensityIQU())
-        img_I = getproperty.(img_IQU, :I)
+        img_stokes = render_field(jet; extent=3, ν=1, what=S.StokesLinear())
+        img_I = getproperty.(img_stokes, :I)
 
         plt = heatmap!(img_I; colormap=:magma, colorscale=SymLog(1e-4 * maximum(img_I)))
-        evpa_ticks!(img_IQU; step=5, min_I_frac=1e-5)
+        evpa_ticks!(img_stokes; step=5, min_I_frac=1e-5)
         Colorbar(pos[1, 2], plt; tickformat=EngTicks(:symbol))
         hidespines!()
         hidedecorations!()

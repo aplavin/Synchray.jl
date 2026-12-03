@@ -4,7 +4,7 @@
 Generic emission region combining geometry, velocity field, and emission model.
 
 # Fields
-- `geometry::G`: Geometry defining shape and coordinates (e.g. `Conical`, `WorldtubeEllipsoid`)
+- `geometry::G`: Geometry defining shape and coordinates (e.g. `Conical`, `Ellipsoid`)
 - `velocity::Tu`: Velocity specification (`VelocitySpec`, `CombinedVelocity`, or `nothing` for worldline-based geometries)
 - `emission::Temission`: Emission model (e.g. `SynchrotronEmission`)
 
@@ -12,25 +12,23 @@ Generic emission region combining geometry, velocity field, and emission model.
 ```julia
 # Jet with explicit velocity field:
 EmissionRegion(
-    geometry = Geometries.Conical(axis = SVector(0, 0, 1), φj = 0.1, z = 1.0 .. 10.0),
+    geometry = Geometries.Conical(rotation_local_to_lab = RotY(0.0), φj = 0.1, z = 1.0 .. 10.0),
     velocity = VelocitySpec(Directions.Axial(), Profiles.Constant(10.0)),
     emission = SynchrotronEmission(
-        ne = Profiles.Axial(PowerLaw(-2; val0=1e4, s0=1.0)),
         B = BFieldSpec(Profiles.Axial(PowerLaw(-1; val0=1e-3, s0=1.0)), Directions.Scalar(), b -> FullyTangled(b)),
-        electrons = IsotropicPowerLawElectrons(; p=2.5, Cj=1.0, Ca=0.1)
+        electrons = Profiles.Axial(PowerLaw(-2; val0=1e4, s0=1.0)) => ScalingLawElectrons(; p=2.5, Cj=1.0, Ca=0.1)
     )
 )
 
 # Moving blob (velocity derived from worldline):
 EmissionRegion(
-    geometry = Geometries.WorldtubeEllipsoid(
-        worldline = Geometries.InertialWorldline(FourPosition(0,0,0,5), construct(FourVelocity, gamma => 10, direction3 => SA[0,0,1])),
+    geometry = Geometries.Ellipsoid(
+        center = Geometries.InertialWorldline(FourPosition(0,0,0,5), construct(FourVelocity, gamma => 10, direction3 => SA[0,0,1])),
         sizes = SA[0.5, 0.5, 0.5]
     ),
     emission = SynchrotronEmission(
-        ne = Profiles.Constant(1e4),
         B = BFieldSpec(Profiles.Constant(1e-3), Directions.Scalar(), b -> FullyTangled(b)),
-        electrons = IsotropicPowerLawElectrons(; p=2.5)
+        electrons = Profiles.Constant(1e4) => PowerLawElectrons(; p=2.5, γmin=10)
     )
 )
 ```
@@ -44,7 +42,7 @@ end
 # Delegate geometry methods
 @inline z_interval(region::EmissionRegion, ray) = z_interval(region.geometry, ray)
 @inline is_inside(region::EmissionRegion, x4) = is_inside(region.geometry, x4)
-@unstable @accessor geometry_axis(region::EmissionRegion) = geometry_axis(region.geometry)
+@inline geometry_axis(region::EmissionRegion) = geometry_axis(region.geometry)
 
 # Velocity dispatch: explicit field or derived from worldline
 @inline four_velocity(region::EmissionRegion, x4) = four_velocity(region.velocity, region.geometry, x4)
@@ -67,11 +65,8 @@ end
     return FourVelocity(βv_total)
 end
 
-# GR velocity types (Keplerian, ZAMO, SubKeplerian): four_velocity defined in SynchrayGR.
-
 # Delegate to emission model
-@inline emissivity_absorption(region::EmissionRegion, x4, k′) = emissivity_absorption(region.emission, region.geometry, x4, k′)
-@inline emissivity_absorption_polarized(region::EmissionRegion, x4, k′) = emissivity_absorption_polarized(region.emission, region.geometry, x4, k′)
+@inline coefficients(K, region::EmissionRegion, x4, k′) = coefficients(K, region.emission, region.geometry, x4, k′)
 
 # Convenience accessors (delegate through emission)
 @inline electron_density(region::EmissionRegion, x4) = electron_density(region.emission, region.geometry, x4)
@@ -82,13 +77,6 @@ end
 @inline is_time_independent(region::EmissionRegion) =
     is_time_independent(region.geometry) && is_time_independent(region.velocity) && is_time_independent(region.emission)
 @inline is_time_independent(::Nothing) = true
-
-# prepare_for_computations and ustrip propagation
-@unstable prepare_for_computations(region::EmissionRegion) =
-    modify(prepare_for_computations, region, @o _.geometry _.velocity _.emission)
-
-@unstable ustrip(region::EmissionRegion) =
-    modify(ustrip, region, @o _.geometry _.velocity _.emission)
 
 # Visualization helpers forward to geometry
 rotation_local_to_lab(region::EmissionRegion) = rotation_local_to_lab(region.geometry)

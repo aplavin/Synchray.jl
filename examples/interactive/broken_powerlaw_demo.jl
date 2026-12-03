@@ -6,7 +6,6 @@ using StructArrays
 using AccessibleModels; using AccessibleModels: P
 using IntervarrrSets
 using DistributionsExtra
-using Rotations
 using OhMyThreads: tmap
 using Metal
 using SQLCollections, SQLite
@@ -58,14 +57,14 @@ params, = SliderGrid(fig[1:2,1][1,1], AccessibleModel((;
 
 # --- Two cameras at ν₁ and ν₂ ---
 
-camera₁ = @lift S.CameraZ(;
+camera₁ = @lift S.CameraOrtho(;
     xys=grid(SVector,
             x=range(-5..30, length=2*$params.img.npix) |> LinRange,
             y=range(-5..5, length=$params.img.npix) |> LinRange),
     ν=ν₁, nz=$params.img.nz, t=0.0,
     mapfunc=_tmap)
 
-camera₂ = @lift S.CameraZ(;
+camera₂ = @lift S.CameraOrtho(;
     xys=grid(SVector,
             x=range(-5..30, length=2*$params.img.npix) |> LinRange,
             y=range(-5..5, length=$params.img.npix) |> LinRange),
@@ -76,22 +75,19 @@ camera₂ = @lift S.CameraZ(;
 # --- Jet model ---
 
 jet = @lift let
-    axis = RotY($params.geom.viewing_ang) * SVector(0,0,1)
-
     region = S.EmissionRegion(;
-        geometry = S.Geometries.Conical(; axis, φj=$params.geom.opening_ang, z=$params.geom.z),
+        geometry = S.Geometries.Conical(; rotation_local_to_lab=RotY($params.geom.viewing_ang), φj=$params.geom.opening_ang, z=$params.geom.z),
         velocity = S.VelocitySpec(S.Directions.Radial(), S.gamma, S.Profiles.Transverse(Returns($params.phys.γ))),
         emission = S.SynchrotronEmission(;
-            ne = S.Profiles.Axial(S.PowerLaw(-2; val0=$params.phys.ne0, s0=1.0)),
             B = S.BFieldSpec(
                 S.Profiles.Axial(S.PowerLaw(-1; val0=$params.phys.B0, s0=1.0)),
-                S.Directions.Scalar(),
-                b -> S.FullyTangled(b),
+                S.Directions.HelicalAT(0.5),
+                identity,
             ),
-            electrons = let
+            electrons = S.Profiles.Axial(S.PowerLaw(-2; val0=$params.phys.ne0, s0=1.0)) => let
                 γ_bi = $params.electrons.γ_break_inner
                 γ_bo = $params.electrons.γ_break_outer
-                S.BrokenPowerLaw(S.IsotropicPowerLawElectrons;
+                S.BrokenPowerLaw(S.ScalingLawElectrons; γmin=1,
                     p_low=$params.electrons.p_low,
                     p_high=$params.electrons.p_high,
                     γ_break=S.Profiles.Transverse(η -> γ_bi + (γ_bo - γ_bi) * clamp(2η, 0, 1)),

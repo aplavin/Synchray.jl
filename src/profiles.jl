@@ -195,9 +195,10 @@ end # module Profiles
 
 # s^(exp1+exp2) computed as s^exp1 * s^exp2: the exponents may be FixedExponents, which don't add
 @inline function (pl::Profiles.DoublePowerLaw)(s)
+	s > 0 || return zero(s / pl.s0)
 	rat = s / pl.s0
 	v1 = rat^pl.exp1
-	return s > 0 ? pl.val0 * v1 / (1 + v1 * rat^pl.exp2) : zero(s / pl.s0)
+	return pl.val0 * v1 / (1 + v1 * rat^pl.exp2)
 end
 
 @inline (li::Profiles.LinearInterp)(s) = _linterp(li, s)  # so that @stable handles it
@@ -250,6 +251,7 @@ end
 end
 
 @inline (p::Profiles.Raw)(geom, x4) = p.f(geom, x4)
+@inline is_time_independent(p::Profiles.Raw) = is_time_independent(p.f)
 
 @inline (p::Profiles.Constant)(geom, x4) = p.val
 
@@ -257,41 +259,42 @@ end
     base_val = p.base(geom, x4)
     return p.modifier(geom, x4, base_val)
 end
+@inline is_time_independent(p::Profiles.Modified) = is_time_independent(p.base) && is_time_independent(p.modifier)
 
 @inline function (p::Profiles.RigidRotation)(geom, x4)
-    (; ρ) = _cylindrical_coords(rotation_local_to_lab(geom), x4)
+    (; ρ) = _cylindrical_coords(geometry_axis(geom), x4)
     return p.β_ref * (ρ / p.ρ_ref)
 end
+
+# their functions see only spatial coordinates
+@inline is_time_independent(::Union{Profiles.Axial, Profiles.Transverse, Profiles.Radial, Profiles.AxialTransverse,
+    Profiles.Natural, Profiles.Constant, Profiles.RigidRotation}) = true
 
 
 @unstable begin
 
-prepare_for_computations(pl::Profiles.PowerLaw) = @modify(FixedExponent, pl.exp)
-prepare_for_computations(pl::Profiles.DoublePowerLaw) = modify(FixedExponent, pl, @o _.exp1 _.exp2)
-prepare_for_computations(p::Profiles.Modified) = modify(prepare_for_computations, p, @o _.base _.modifier)
-prepare_for_computations(p::Profiles.Axial) = modify(prepare_for_computations, p, @o _.f)
-prepare_for_computations(p::Profiles.Transverse) = modify(prepare_for_computations, p, @o _.f)
-prepare_for_computations(p::Profiles.Radial) = modify(prepare_for_computations, p, @o _.f)
-prepare_for_computations(p::Profiles.AxialTransverse) = modify(prepare_for_computations, p, @o _.f_z _.f_η)
-prepare_for_computations(p::Profiles.RigidRotation) = p
+prepare_own_fields(pl::Profiles.PowerLaw) = @modify(FixedExponent, pl.exp)
+prepare_own_fields(pl::Profiles.DoublePowerLaw) = modify(FixedExponent, pl, @o _.exp1 _.exp2)
 
-ustrip(p::Profiles.Constant; valu) = Profiles.Constant(_u_to_code(p.val, valu))
-ustrip(pl::Profiles.PowerLaw; argu, valu) = Profiles.PowerLaw(pl.exp; val0=_u_to_code(pl.val0, valu), s0=_u_to_code(pl.s0, argu))
-ustrip(pl::Profiles.DoublePowerLaw; argu, valu) = Profiles.DoublePowerLaw(pl.exp1, pl.exp2; val0=_u_to_code(pl.val0, valu), s0=_u_to_code(pl.s0, argu))
-ustrip(li::Profiles.LinearInterp; argu, valu) = Profiles.LinearInterp(map(((x, y),) -> (_u_to_code(x, argu), _u_to_code(y, valu)), li.points))
-ustrip(p::Profiles.Axial; valu) = @modify(f -> ustrip(f; valu, argu=UCTX.L0), p.f)
-ustrip(p::Profiles.Transverse; valu) = @modify(f -> ustrip(f; valu, argu=1), p.f)
-ustrip(p::Profiles.Radial; valu) = @modify(f -> ustrip(f; valu, argu=UCTX.L0), p.f)
-ustrip(p::Profiles.AxialTransverse; valu) = @p let
+to_code_units_own_fields(p::Profiles.RigidRotation) = @modify(x -> _u_to_code(x, UCTX.L0), p.ρ_ref)
+
+# Code units of a profile depend on where it is used: its holder (e.g. `ElectronPopulation.ne`) knows
+# the value unit `valu`, and the coordinate wrapper (`Axial`, `Transverse`, …) knows the argument unit `argu`.
+# Profiles without units-dependent fields of their own (closures, `Natural`, `RigidRotation`, …) are
+# unchanged here; any quantity left inside them makes `to_code_units` throw.
+_profile_to_code_units(p; valu, argu=nothing) = p
+_profile_to_code_units(p::Profiles.Constant; valu) = @modify(v -> _u_to_code(v, valu), p.val)
+_profile_to_code_units(pl::Profiles.PowerLaw; argu, valu) = Profiles.PowerLaw(pl.exp; val0=_u_to_code(pl.val0, valu), s0=_u_to_code(pl.s0, argu))
+_profile_to_code_units(pl::Profiles.DoublePowerLaw; argu, valu) = Profiles.DoublePowerLaw(pl.exp1, pl.exp2; val0=_u_to_code(pl.val0, valu), s0=_u_to_code(pl.s0, argu))
+_profile_to_code_units(li::Profiles.LinearInterp; argu, valu) = Profiles.LinearInterp(map(((x, y),) -> (_u_to_code(x, argu), _u_to_code(y, valu)), li.points))
+_profile_to_code_units(p::Profiles.Axial; valu) = @modify(f -> _profile_to_code_units(f; valu, argu=UCTX.L0), p.f)
+_profile_to_code_units(p::Profiles.Transverse; valu) = @modify(f -> _profile_to_code_units(f; valu, argu=1), p.f)
+_profile_to_code_units(p::Profiles.Radial; valu) = @modify(f -> _profile_to_code_units(f; valu, argu=UCTX.L0), p.f)
+_profile_to_code_units(p::Profiles.AxialTransverse; valu) = @p let
     p
-    @modify(ustrip(_; valu, argu=UCTX.L0), __.f_z)
-    @modify(ustrip(_; valu, argu=1), __.f_η)
+    @modify(_profile_to_code_units(_; valu, argu=UCTX.L0), __.f_z)
+    @modify(_profile_to_code_units(_; valu, argu=1), __.f_η)
 end
-ustrip(p::Profiles.Modified; valu) = @p let
-    p
-    @modify(ustrip(_; valu), __.base)
-    @modify(ustrip, __.modifier)
-end
-ustrip(p::Profiles.RigidRotation; valu) = Profiles.RigidRotation(p.β_ref, _u_to_code(p.ρ_ref, UCTX.L0))
+_profile_to_code_units(p::Profiles.Modified; valu) = @modify(b -> _profile_to_code_units(b; valu), p.base)
 
 end

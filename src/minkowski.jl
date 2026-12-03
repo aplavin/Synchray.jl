@@ -145,6 +145,9 @@ Build a `FourVelocity` from a scalar speed parameter and a spatial unit directio
 
 - If passed `beta=>β` (a scalar), interprets `β⃗ = β v̂` and returns `FourVelocity(β*dir)`.
 - If passed `gamma=>γ` (a scalar), uses `β = √(1 - γ⁻²)` and returns `u = (γ, γβ v̂)`.
+
+`dir` is a unit vector or exactly zero (`iszero`, partials included for `ForwardDiff.Dual`); zero (e.g. the radial
+direction at the origin) gives the rest frame for both.
 """
 @inline construct(::Type{FourVelocity}, (_, β)::Pair{typeof(beta)}, (_, dir)::Pair{typeof(direction3)}) = let
     @boundscheck @assert β isa Number
@@ -156,7 +159,8 @@ end
     @boundscheck @assert γ isa Number
     @boundscheck @assert dir isa SVector{3}
 	β = _beta_from_gamma(γ)
-    return FourVelocity(γ, (γ * β) * dir)
+    # a zero dir has no speed: the rest frame
+    return FourVelocity(iszero(dir) ? one(γ) : γ, (γ * β) * dir)
 end
 
 """

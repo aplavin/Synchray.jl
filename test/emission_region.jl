@@ -4,12 +4,11 @@
 
 	s0 = 1
 	region = S.EmissionRegion(
-		geometry = S.Geometries.Conical(; axis=SVector(0, 0, 1), φj=0.05, z=1e-3..5),
+		geometry = S.Geometries.Conical(; rotation_local_to_lab=RotY(0.0), φj=0.05, z=1e-3..5),
 		velocity = S.VelocitySpec(S.Directions.Axial(), S.beta, S.Profiles.Constant(0)),
 		emission = S.SynchrotronEmission(
-			ne = S.Profiles.Axial(S.PowerLaw(-2; val0=2, s0)),
 			B = S.BFieldSpec(S.Profiles.Axial(S.PowerLaw(-1; val0=3, s0)), S.Directions.Scalar(), b -> S.FullyTangled(b)),
-			electrons = S.IsotropicPowerLawElectrons(; p=2.5, Cj=1, Ca=1),
+			electrons = S.Profiles.Axial(S.PowerLaw(-2; val0=2, s0)) => S.ScalingLawElectrons(; p=2.5, Cj=1, Ca=1),
 		),
 	)
 
@@ -25,12 +24,12 @@
 		ray = S.RayZ(; x0=S.FourPosition(0, 0, 0, 0), k=2, nz=1024)
 		# On-axis ray should see the full truncation segment for axis=ẑ.
 		@test S.z_interval(region, ray) == region.geometry.z
-		@test S.render(ray, region) ≈ 3.48 rtol=1e-2
+		@test S.render(ray, region) ≈ 3.49 rtol=1e-2
 		# Off-axis ray within cone should also see a non-empty segment.
 		xoff = 0.5 * maximum(region.geometry.z) * tan(region.geometry.φj)
 		hit_ray = @set ray.x0.x = xoff
 		@test S.z_interval(region, hit_ray) ≈ 2.5..5
-		@test S.render(hit_ray, region) ≈ 0.200 rtol=1e-2
+		@test S.render(hit_ray, region) ≈ 0.1386 rtol=1e-2
 
 		# A ray outside the projected cone should miss entirely.
 		xmiss = 1.1 * maximum(region.geometry.z) * tan(region.geometry.φj)
@@ -51,7 +50,7 @@
 		]
 
 		@testset for (; label, θ, zpred) in cases
-			regionθ = @set S.geometry_axis(region) = SVector(sin(θ), 0, cos(θ))
+			regionθ = @set region.geometry.rotation_local_to_lab = RotY(θ)
 
 			# Choose a ray that crosses the jet axis at s = s_probe.
 			x0 = S.geometry_axis(regionθ).x * s_probe
@@ -97,29 +96,28 @@ end
 
 	region = S.EmissionRegion(;
 		geometry=S.Geometries.Conical(
-			axis=SVector(0, 0, 1),
+			rotation_local_to_lab=RotY(0.0),
 			φj=2u"°",
 			z=1e-3u"pc"..50u"pc",
 		),
 		velocity=S.VelocitySpec(S.Directions.Axial(), S.beta, S.Profiles.Constant(0.0)),
 		emission=S.SynchrotronEmission(
-			ne=S.Profiles.Axial(S.PowerLaw(-2; val0=2u"cm^-3", s0=1u"pc")),
 			B=S.BFieldSpec(S.Profiles.Axial(S.PowerLaw(-1; val0=3u"Gauss", s0=1u"pc")), S.Directions.Scalar(), b -> S.FullyTangled(b)),
-			electrons=S.IsotropicPowerLawElectrons(; p=2.5),
+			electrons=S.Profiles.Axial(S.PowerLaw(-2; val0=2u"cm^-3", s0=1u"pc")) => S.PowerLawElectrons(; p=2.5, γmin=1),
 		),
-	) |> ustrip
+	) |> S.to_code_units
 	knot = S.Patterns.EllipsoidalKnot(
 		x_c0=S.FourPosition(0.0u"pc", 0.0u"pc", 0u"pc", 0u"pc"),
 		# x_c0=S.FourPosition(0.0u"yr", 0.0u"pc", 0u"pc", 2u"pc"),
 		u=construct(S.FourVelocity, S.gamma=>10, S.direction3=>S.geometry_axis(region)),
 		sizing=S.Patterns.CrossSectionSizing(0.1, 0.5),
 		profile=S.Patterns.GaussianBump(100),
-	) |> ustrip
+	) |> S.to_code_units
 
-	@test region.emission.electrons.Cj_ordered * region.emission.electrons.sinavg_j ≈ 1.565e-18 rtol=1e-3
-	@test region.emission.electrons.Ca_ordered * region.emission.electrons.sinavg_a ≈ 6.78e12 rtol=1e-3
+	@test region.emission.electrons.model.Cj * region.emission.electrons.model.sinavg_j ≈ 1.565e-18 rtol=1e-3
+	@test region.emission.electrons.model.Ca * region.emission.electrons.model.sinavg_a ≈ 6.78e12 rtol=1e-3
 
-	cam = ustrip(S.CameraZ(;
+	cam = S.to_code_units(S.CameraOrtho(;
 		xys=grid(SVector, range(0.01u"pc"..0.1u"pc", 2), range(-0.001u"pc"..0.001u"pc", 2)),
 		nz=5120,  # resolve the steep emissivity near the cone entrance
 		ν=230u"GHz",
@@ -140,7 +138,8 @@ end
 		xlo = ray.x0 + leftendpoint(seg) * S.direction4(ray)
 		zlo = xlo.z
 		ratio = (zlo + width(seg)) / zlo
-		jlo, αlo = S.emissivity_absorption(region, xlo, ray.k)
+		(; j, α) = S.coefficients(S.Unpolarized(), S.medium_at(region, xlo), ray.k)
+		(jlo, αlo) = (j, α) ./ S.frequency(ray.k)
 		τ_front(ξ) = αlo * zlo * (ξ^(-3.25) - ratio^(-3.25)) / 3.25
 		integrand(ξ) = jlo * zlo * ξ^(-3.75) * exp(-τ_front(ξ))
 		first(S.quadgk(integrand, 1.0, ratio; rtol=1e-10))
@@ -151,6 +150,42 @@ end
 	@test res[1] == Iν
 	@test eltype(res[2]) == Float64
 	@test size(res[2]) == size(Iν)
+end
+
+@testitem "to_code_units: nested parts, unit mismatches" begin
+	import Synchray as S
+	using Unitful
+
+	cone = S.Geometries.Conical(; rotation_local_to_lab=RotY(0.0), φj=0.1, z=1.0u"m"..2.0u"m")
+	@test S.to_code_units(union(cone, cone)).geometries === (S.to_code_units(cone), S.to_code_units(cone))
+
+	# a plain number where the field needs units, or units of the wrong dimension
+	@test_throws Unitful.DimensionError S.to_code_units(@set cone.z = 1.0..2.0)
+	@test_throws Unitful.DimensionError S.to_code_units(@set cone.z = 1.0u"s"..2.0u"s")
+end
+
+@testitem "to_code_units: unit rules for every geometry, dimensionless quantities, leftover units" begin
+	import Synchray as S
+	using Unitful
+
+	# lengths: L0 = 1 cm
+	knot = S.Patterns.EllipsoidalKnot(
+		x_c0=S.FourPosition(0.0, 0.0, 0.0, 2.0)u"m", u=S.FourVelocity(SVector(0.0, 0.0, 0.1)),
+		sizing=S.Patterns.FixedSizing(0.2u"m", 0.5u"m"), profile=S.Patterns.GaussianBump(2.0))
+	@test S.to_code_units(knot) === S.Patterns.EllipsoidalKnot(
+		x_c0=S.FourPosition(0.0, 0.0, 0.0, 200.0), u=knot.u, sizing=S.Patterns.FixedSizing(20.0, 50.0), profile=knot.profile)
+	center = S.Geometries.InertialWorldline(x0=S.FourPosition(0.0, 0.0, 0.0, 1.0)u"m", u=S.FourVelocity(SVector(0.0, 0.0, 0.1)))
+	@test S.to_code_units(S.Geometries.Ball(; center, size=1u"m")) ===
+		S.Geometries.Ball(; center=S.Geometries.InertialWorldline(x0=S.FourPosition(0.0, 0.0, 0.0, 100.0), u=center.u), size=100.0)
+	@test S.to_code_units(S.Geometries.Ellipsoid(; center, sizes=SVector(1.0, 2.0, 3.0)u"m")).sizes === SVector(100.0, 200.0, 300.0)
+	@test S.to_code_units(S.Geometries.PowerLawDisk(; r_range=1.0u"m"..2.0u"m", h_ref=1.0u"m", r_ref=1.0u"m", a=0.5)) ===
+		S.Geometries.PowerLawDisk(; r_range=100.0..200.0, h_ref=100.0, r_ref=100.0, a=0.5)
+
+	# dimensionless quantities become plain numbers
+	@test S.to_code_units(S.Directions.HelicalAT(90.0u"°")).ψ ≈ π/2
+
+	# a quantity in a field that no rule covers
+	@test_throws ErrorException S.to_code_units(S.Profiles.Natural(let n = 1.0u"cm^-3"; c -> n * c.z end))
 end
 
 
@@ -165,12 +200,11 @@ end
 	s0 = 1.
 
 	region = S.EmissionRegion(
-		geometry = S.Geometries.Conical(; axis=S.SVector(sin(θ), 0.0, cos(θ)), φj, z=1e-3..50),
+		geometry = S.Geometries.Conical(; rotation_local_to_lab=RotY(θ), φj, z=1e-3..50),
 		velocity = S.VelocitySpec(S.Directions.Axial(), S.beta, S.Profiles.Constant(0f0)),
 		emission = S.SynchrotronEmission(
-			ne = S.Profiles.Axial(S.PowerLaw(-2; val0=1., s0)),
 			B = S.BFieldSpec(S.Profiles.Axial(S.PowerLaw(-1; val0=3., s0)), S.Directions.Scalar(), b -> S.FullyTangled(b)),
-			electrons = S.IsotropicPowerLawElectrons(; p=2.5, Cj=1.0, Ca=1.0),
+			electrons = S.Profiles.Axial(S.PowerLaw(-2; val0=1., s0)) => S.ScalingLawElectrons(; p=2.5, Cj=1.0, Ca=2.0),
 		),
 	)
 
@@ -194,7 +228,7 @@ end
 
 	@testset "spectrum: integrated flux density is ~flat" begin
 		# Integrate over a window that contains the full truncated jet projection.
-		cam0 = S.CameraZ(; xys=grid(S.SVector, range(-0.1..20, 201), range(-5..5, 201)), nz=20, ν=NaN, t=0)
+		cam0 = S.CameraOrtho(; xys=grid(S.SVector, range(-0.1..20, 201), range(-5..5, 201)), nz=20, ν=NaN, t=0)
 		flux(ν) = begin
 			cam = @set cam0.ν = ν
 			img = S.render(cam, region)
@@ -203,8 +237,8 @@ end
 			sum(img)
 		end
 
-		# Midpoint renders at nz=20, 80, 320, 1280 agree with 11.57 within 0.04%.
-		@test flux(1) ≈ 11.57 rtol=1e-2
+		# Midpoint renders at nz=20, 80, 320, 1280 agree with 7.51 within 0.04%.
+		@test flux(1) ≈ 7.51 rtol=1e-2
 		@test flux(1) / flux(2) ≈ 1  rtol=0.02
 		@test flux(0.5) / flux(1) ≈ 1  rtol=0.07
 	end
@@ -214,17 +248,17 @@ end
 		S.RayZ(; x0=S.FourPosition(0, rxy..., 0), k=ν, nz=4096)
 	end
 
-	@testset "thin-regime scaling with (ne0, B0) matches IsotropicPowerLawElectrons" begin
+	@testset "thin-regime scaling with (ne0, B0) matches the power law" begin
 		νthin = 80.0
 		ray = ray_at_s(νthin, s0)
 		τthin = S.render(ray, region, S.OpticalDepth())
 		@test τthin < 0.2
 
 		I0 = S.render(ray, region)
-		I_ne = S.render(ray, @set region.emission.ne.f.val0 *= 2)
+		I_ne = S.render(ray, @set region.emission.electrons.ne.f.val0 *= 2)
 		@test I_ne ≈ 2I0 rtol=0.05
 
-		p = region.emission.electrons.p
+		p = region.emission.electrons.model.p
 		I_B = S.render(ray, @set region.emission.B.scale.f.val0 *= 2)
 		@test I_B ≈ I0 * (2^((p + 1) / 2)) rtol=0.07
 	end
@@ -239,16 +273,15 @@ end
 	θ = 0.2  # viewing angle (> φj)
 
 	region = S.EmissionRegion(
-		geometry = S.Geometries.Conical(; axis=S.SVector(sin(θ), 0.0, cos(θ)), φj, z=1e-3..50),
+		geometry = S.Geometries.Conical(; rotation_local_to_lab=RotY(θ), φj, z=1e-3..50),
 		velocity = S.VelocitySpec(S.Directions.Axial(), S.beta, S.Profiles.Constant(0f0)),
 		emission = S.SynchrotronEmission(
-			ne = S.Profiles.Axial(S.PowerLaw(-2; val0=1., s0=1.)),
 			B = S.BFieldSpec(S.Profiles.Axial(S.PowerLaw(-1; val0=3., s0=1.)), S.Directions.Scalar(), b -> S.FullyTangled(b)),
-			electrons = S.IsotropicPowerLawElectrons(; p=2.5, Cj=1.0, Ca=1.0),
+			electrons = S.Profiles.Axial(S.PowerLaw(-2; val0=1., s0=1.)) => S.ScalingLawElectrons(; p=2.5, Cj=1.0, Ca=1.0),
 		),
 	)
 
-	cam64 = S.CameraZ(; xys=grid(S.SVector, range(0.01..0.1, 2), range(-0.001..0.001, 2)), nz=20, ν=2., t=0.)
+	cam64 = S.CameraOrtho(; xys=grid(S.SVector, range(0.01..0.1, 2), range(-0.001..0.001, 2)), nz=20, ν=2., t=0.)
 	cam32 = S.to_float_type(Float32, cam64)
 
 	region64 = region
@@ -283,4 +316,40 @@ end
 	@test eltype(rlab64) == Float64
 	@test rlab32 ≈ r32
 	@test rlab64 ≈ r64
+
+	# arrays already in the target float type are returned as-is, no copy
+	R32 = @NamedTuple{ρ::Float32, ũ::S.SVector{3,Float32}, B::S.SVector{3,Float32}}
+	R64 = @NamedTuple{ρ::Float64, ũ::S.SVector{3,Float64}, B::S.SVector{3,Float64}}
+	recs64 = [R64((i, S.SVector(1., 2., 3.) * i, S.SVector(4., 5., 6.) / i)) for i in 1:3]
+	recs32 = map(R32, recs64)
+	@test S.to_float_type(Float32, recs32) === recs32
+	@test S.to_float_type(Float64, recs64) === recs64
+	@test S.to_float_type(Float32, recs64) isa Vector{R32}
+	@test S.to_float_type(Float32, recs64) == recs32
+	xs = Float32[1, 2]
+	@test S.to_float_type(Float32, xs) === xs
+	vs = [S.SVector(1f0, 2f0, 3f0)]
+	@test S.to_float_type(Float32, vs) === vs
+	@test S.to_float_type(Float32, [1., 2.]) == Float32[1, 2]
+	@test S.to_float_type(Float32, [1., 2.]) isa Vector{Float32}
+	# non-concrete eltype: elements are still converted
+	@test S.to_float_type(Float32, Any[1., 2f0]) == Float32[1, 2]
+	@test S.to_float_type(Float32, Any[1., 2f0]) isa Vector{Float32}
+	xsa = AbstractFloat[1f0, 2f0]
+	@test S.to_float_type(Float32, xsa) !== xsa
+	@test S.to_float_type(Float32, xsa) isa Vector{Float32}
+end
+
+@testitem "to_float_type: rotations, type-valued fields, numbers with parts" begin
+	import Synchray as S
+	using Unitful
+
+	# rotations keep their parametrization
+	geom = S.Geometries.Conical(; rotation_local_to_lab=RotY(0.2), φj=0.05, z=1e-3..50)
+	@test S.to_float_type(Float32, geom).rotation_local_to_lab === RotY(0.2f0)
+	# a type stored as a value is left alone
+	B = S.BFieldSpec(S.Profiles.Constant(1.0), S.Directions.Scalar(), S.FullyTangled)
+	@test S.to_float_type(Float32, B) === S.BFieldSpec(S.Profiles.Constant(1f0), S.Directions.Scalar(), S.FullyTangled)
+	# floats inside quantities and complex numbers are converted, integers are not
+	@test S.to_float_type(Float32, (1.0u"m", 2, 3.0 + 4.0im)) === (1f0u"m", 2, 3f0 + 4f0im)
 end

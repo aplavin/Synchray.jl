@@ -2,7 +2,7 @@
 	import Synchray as S
 
 	region = S.EmissionRegion(
-		geometry = S.Geometries.Conical(; axis=SVector(0, 0, 1), φj=0.1, z=0.1..5),
+		geometry = S.Geometries.Conical(; rotation_local_to_lab=RotY(0.0), φj=0.1, z=0.1..5),
 		velocity = S.VelocitySpec(S.Directions.Axial(), S.beta, S.Profiles.Constant(0)),
 		emission = S.FixedEmission(S=1.0, α=0.01),
 	)
@@ -30,7 +30,7 @@ end
 
 	# use small α for optically thin regime (j = α · S · spectral is nonzero but thin)
 	region = S.EmissionRegion(
-		geometry = S.Geometries.Conical(; axis=SVector(0, 0, 1), φj=0.1, z=0.1..5),
+		geometry = S.Geometries.Conical(; rotation_local_to_lab=RotY(0.0), φj=0.1, z=0.1..5),
 		velocity = S.VelocitySpec(S.Directions.Axial(), S.beta, S.Profiles.Constant(0)),
 		emission = S.PeakedEmission(
 			S = S.Profiles.Constant(1.0),
