@@ -115,4 +115,4 @@ Render times on an M5 MacBook Air: 🐢 CPU, 1 thread · 🐇 CPU, 4 threads · 
 
 ## Validation
 
-`SynchrayGR.jl` is validated against [ipole](https://github.com/AFD-Illinois/ipole) on a broad range of scenes.
+`SynchrayGR.jl` is validated against other codes on a broad range of scenes.
